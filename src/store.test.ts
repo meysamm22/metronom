@@ -239,6 +239,32 @@ describe('offline and signed out', () => {
   });
 });
 
+describe('unsynced changes (for the warning before logging out)', () => {
+  it('counts each changed song once, plus the order, until they are uploaded', async () => {
+    net.onLine = false;
+    const store = await newDevice();
+    expect(store.unsyncedChanges()).toBe(0);
+    store.saveSong(song('a', 'first'));
+    store.saveSong(song('a', 'second'));
+    expect(store.unsyncedChanges()).toBe(1);
+    store.deleteSong('b');
+    store.saveSongOrder(['a']);
+    expect(store.unsyncedChanges()).toBe(3);
+
+    net.onLine = true;
+    await store.syncWithRemote();
+    expect(store.unsyncedChanges()).toBe(0);
+  });
+
+  it('still counts a change whose upload failed', async () => {
+    server.failUpsertFor = 'a';
+    const store = await newDevice();
+    store.saveSong(song('a'));
+    await settle();
+    expect(store.unsyncedChanges()).toBe(1);
+  });
+});
+
 describe('signed in', () => {
   it('a saved song reaches the server and the queue empties', async () => {
     const store = await newDevice();

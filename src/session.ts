@@ -1,6 +1,17 @@
 import { AUTH_STORAGE_KEY, supabase } from './supabase';
 import { reportAuthError } from './report';
 
+/**
+ * What to ask before logging out, or null if nothing would be lost. Logging
+ * out clears this device, including changes that never reached the server.
+ */
+export function logOutWarning(unsynced: number): string | null {
+  if (unsynced === 0) return null;
+  return unsynced === 1
+    ? "1 change hasn't synced yet and will be lost. Log out anyway?"
+    : `${unsynced} changes haven't synced yet and will be lost. Log out anyway?`;
+}
+
 /** Everything Supabase keeps on the device for a login. */
 function removeSavedLogin(): void {
   for (const suffix of ['', '-code-verifier', '-user']) {

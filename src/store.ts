@@ -107,6 +107,11 @@ function enqueue(op: PendingOp): void {
   setPending([...getPending().filter((p) => opKey(p) !== key), op]);
 }
 
+/** How many changes (songs saved or deleted, list reordered) aren't on the server yet. */
+export function unsyncedChanges(): number {
+  return getPending().length;
+}
+
 export function clearLocalData(): void {
   localStorage.removeItem(SONGS_KEY);
   localStorage.removeItem(PENDING_KEY);

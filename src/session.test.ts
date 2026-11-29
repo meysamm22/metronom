@@ -90,6 +90,13 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+it('asks before logging out only when changes would be lost', async () => {
+  const { logOutWarning } = await import('./session');
+  expect(logOutWarning(0)).toBeNull();
+  expect(logOutWarning(1)).toMatch(/^1 change hasn't synced/);
+  expect(logOutWarning(3)).toMatch(/^3 changes haven't synced/);
+});
+
 it('keeps the login where Supabase does by default, so nobody is logged out', async () => {
   await openApp();
   const { createClient } = await import('@supabase/supabase-js');

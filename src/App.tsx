@@ -9,10 +9,11 @@ import {
   syncWithRemote,
   clearLocalData,
   saveSongOrder,
+  unsyncedChanges,
 } from './store';
 import { demoSongs } from './demoSongs';
 import { reportAuthError, reportWarning } from './report';
-import { logOut } from './session';
+import { logOut, logOutWarning } from './session';
 import Auth from './components/Auth';
 import SongList from './components/SongList';
 import SongEditor from './components/SongEditor';
@@ -151,6 +152,8 @@ export default function App() {
 
   const handleLogout = async () => {
     if (session) {
+      const warning = logOutWarning(unsyncedChanges());
+      if (warning && !confirm(warning)) return;
       loggingOut.current = true;
       try {
         await logOut();
