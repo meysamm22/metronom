@@ -44,6 +44,7 @@ npm run test:watch  # re-run on save
 - `src/audioEngine.test.ts`: click timing (exact 60/BPM spacing, no drift, no late clicks after a UI stall), accents, cue words, beat lights vs. sound on iOS and Android, stop/restart/finish.
 - `src/types.test.ts`: every time signature's beats, accents, grouping and default cue; demo songs are playable.
 - `src/store.test.ts`: offline saving, the upload queue, sync with a fake Supabase, and song order across devices (including before the order migration).
+- `src/session.test.ts`: logging out with the real Supabase client (online, offline, bad Wi-Fi, server error, expired login), including reopening the app.
 - `src/report.test.ts`, `src/sentry.test.ts`, `src/cueAudio.test.ts`: error reporting, what data leaves the phone, cue loading on iOS.
 
 ## Error reporting (Sentry)

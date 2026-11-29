@@ -12,6 +12,7 @@ import {
 } from './store';
 import { demoSongs } from './demoSongs';
 import { reportAuthError, reportWarning } from './report';
+import { logOut } from './session';
 import Auth from './components/Auth';
 import SongList from './components/SongList';
 import SongEditor from './components/SongEditor';
@@ -152,12 +153,7 @@ export default function App() {
     if (session) {
       loggingOut.current = true;
       try {
-        // Returns most errors instead of throwing them.
-        const { error } = await supabase.auth.signOut();
-        if (error) reportAuthError(error, 'auth.sign-out');
-      } catch (e) {
-        // Clear local state anyway.
-        reportAuthError(e, 'auth.sign-out');
+        await logOut();
       } finally {
         loggingOut.current = false;
       }
