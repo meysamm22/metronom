@@ -24,6 +24,8 @@ const env = vi.hoisted(() => ({
   /** While set, loading the cue recordings waits on it. */
   preload: null as Promise<void> | null,
   contextsCreated: 0,
+  /** What resume() returns; null resolves at once. */
+  resume: null as Promise<void> | null,
 }));
 
 vi.mock('@capacitor/core', () => ({
@@ -66,11 +68,25 @@ class FakeAudioContext {
     ctx = this;
     env.contextsCreated++;
   }
+  state = 'running';
+  /** When set, the clock stands still at this time. */
+  frozenAt: number | null = null;
+  private listeners = new Set<() => void>();
+  addEventListener(_type: string, fn: () => void) {
+    this.listeners.add(fn);
+  }
+  removeEventListener(_type: string, fn: () => void) {
+    this.listeners.delete(fn);
+  }
+  setState(state: string) {
+    this.state = state;
+    this.listeners.forEach((fn) => fn());
+  }
   get currentTime() {
-    return (Date.now() - this.t0) / 1000;
+    return this.frozenAt ?? (Date.now() - this.t0) / 1000;
   }
   resume() {
-    return Promise.resolve();
+    return env.resume ?? Promise.resolve();
   }
   createGain() {
     return { gain: { value: 1 }, connect() {} };
@@ -159,6 +175,7 @@ beforeEach(() => {
   env.missingCues = new Set();
   env.preload = null;
   env.contextsCreated = 0;
+  env.resume = null;
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -461,5 +478,81 @@ describe('safety nets', () => {
     expect(Number(r.extra?.count)).toBeGreaterThan(0);
     expect(Number(r.extra?.maxLateMs)).toBeGreaterThan(150);
     expect(JSON.stringify(r.extra)).not.toContain('Secret');
+  });
+});
+
+describe('audio taken away by the system', () => {
+  const song = makeSong('4/4', 120, [{ name: 'Secret Song Section', bars: 30 }]);
+
+  async function playWatched() {
+    const AudioEngine = await loadEngine('ios');
+    const reports = await captureReports();
+    const engine = new AudioEngine();
+    const interrupted = vi.fn();
+    engine.setCallbacks(() => {}, () => {}, interrupted);
+    await engine.start(song);
+    vi.advanceTimersByTime(1000);
+    return { engine, reports, interrupted };
+  }
+
+  it.each(['interrupted', 'suspended'])(
+    'a phone call (%s) stops the song, tells the player and reports it once',
+    async (state) => {
+      const { engine, reports, interrupted } = await playWatched();
+      const before = played.length;
+      ctx.setState(state);
+      // The system gives the audio back: the click must not return by itself.
+      ctx.setState('running');
+      vi.advanceTimersByTime(5000);
+
+      expect(engine.isPlaying).toBe(false);
+      expect(interrupted).toHaveBeenCalledTimes(1);
+      expect(played).toHaveLength(before);
+      expect(reports.map((r) => [r.where, r.extra?.reason])).toEqual([
+        ['audio.interrupted', state],
+      ]);
+      expect(JSON.stringify(reports[0].extra)).not.toContain('Secret');
+    }
+  );
+
+  it('a clock that stops while the state still says "running" counts too', async () => {
+    const { engine, reports, interrupted } = await playWatched();
+    ctx.frozenAt = ctx.currentTime;
+    vi.advanceTimersByTime(1500);
+    expect(engine.isPlaying).toBe(true); // a short hiccup is tolerated
+    vi.advanceTimersByTime(1000);
+
+    expect(engine.isPlaying).toBe(false);
+    expect(interrupted).toHaveBeenCalledTimes(1);
+    expect(reports.map((r) => r.extra?.reason)).toEqual(['clock-stopped']);
+  });
+
+  it('a state change after Stop is not an interruption', async () => {
+    const { engine, reports, interrupted } = await playWatched();
+    engine.stop();
+    ctx.setState('suspended');
+    expect(interrupted).not.toHaveBeenCalled();
+    expect(reports).toEqual([]);
+  });
+
+  it('start() fails instead of waiting forever when the audio stays blocked', async () => {
+    env.resume = new Promise(() => {});
+    const AudioEngine = await loadEngine('ios');
+    const failed = expect(new AudioEngine().start(song)).rejects.toThrow('did not start in time');
+    await vi.advanceTimersByTimeAsync(5000);
+    await failed;
+    expect(played).toHaveLength(0);
+  });
+
+  it('start() fails when the audio is lost while loading', async () => {
+    const AudioEngine = await loadEngine('ios');
+    const engine = new AudioEngine();
+    let release!: () => void;
+    env.preload = new Promise<void>((r) => (release = r));
+    const failed = expect(engine.start(song)).rejects.toThrow('not running (interrupted)');
+    ctx.setState('interrupted');
+    release();
+    await failed;
+    expect(engine.isPlaying).toBe(false);
   });
 });

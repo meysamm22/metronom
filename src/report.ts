@@ -65,8 +65,10 @@ function send(level: Level, where: string, error: Error, extra?: Extra): void {
   log(`[${where}]`, error, extra ?? '');
   try {
     reporter?.({ level, where, error, extra });
-  } catch {
+    // eslint-disable-next-line no-restricted-syntax -- reporting this would loop
+  } catch (e) {
     // Reporting must never break the app.
+    console.error('[report]', e);
   }
 }
 
@@ -84,6 +86,40 @@ export function isNetworkError(thrown: unknown): boolean {
   return /failed to fetch|load failed|networkerror|network request failed|fetch failed/i.test(
     msg
   );
+}
+
+/** Login failures that are the user's to fix, not bugs. */
+const EXPECTED_AUTH_CODES = new Set([
+  'invalid_credentials',
+  'email_not_confirmed',
+  'email_address_invalid',
+  'email_exists',
+  'user_already_exists',
+  'weak_password',
+  'validation_failed',
+  'over_request_rate_limit',
+  'over_email_send_rate_limit',
+]);
+
+/**
+ * Reports a Supabase login/session error. Skips being offline, being signed
+ * out and user mistakes (wrong password...). Sends only the type, code and
+ * status: the message can contain the user's email address.
+ */
+export function reportAuthError(thrown: unknown, where: string): void {
+  if (!thrown || isNetworkError(thrown)) return;
+  const { name, code, status } = thrown as {
+    name?: string;
+    code?: string;
+    status?: number;
+  };
+  if (name === 'AuthSessionMissingError') return;
+  // Status 0 means the request never reached the server; 5xx did.
+  if (name === 'AuthRetryableFetchError' && !status) return;
+  if (code && EXPECTED_AUTH_CODES.has(code)) return;
+
+  const label = [name || 'Unknown login error', code && `[${code}]`];
+  reportError(new Error(label.filter(Boolean).join(' ')), where, { status });
 }
 
 /** Catch errors nothing else handled (event handlers, stray promises). */

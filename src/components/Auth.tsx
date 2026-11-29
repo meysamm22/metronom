@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { supabase } from '../supabase';
+import { reportAuthError } from '../report';
 import { Wordmark, TAGLINE } from './Brand';
 
 interface Props {
@@ -30,6 +31,7 @@ export default function Auth({ onContinueOffline }: Props) {
         if (error) throw error;
       }
     } catch (err: unknown) {
+      reportAuthError(err, isSignUp ? 'auth.sign-up' : 'auth.sign-in');
       setError(err instanceof Error ? err.message : 'Something went wrong');
     } finally {
       setLoading(false);

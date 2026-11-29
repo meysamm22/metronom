@@ -39,6 +39,25 @@ describe('what leaves the phone', () => {
     expect(event.request).toEqual({ url: 'capacitor://localhost/rest/v1/songs' });
   });
 
+  it('emails and quoted data are removed from error messages', () => {
+    const event = scrubEvent({
+      type: undefined,
+      message: 'Failed for me@example.com',
+      exception: {
+        values: [
+          { type: 'Error', value: 'Email address "me@example.com" is invalid' },
+          { type: 'SyntaxError', value: `Unexpected token 'M', "My Secret Song" is not valid JSON` },
+        ],
+      },
+    } as ErrorEvent);
+    expect(JSON.stringify(event)).not.toMatch(/example\.com|Secret/);
+    expect(event.exception?.values?.[0].value).toBe('Email address "[email]" is invalid');
+  });
+
+  it('console output is not attached to reports', () => {
+    expect(scrubBreadcrumb({ category: 'console', message: 'raw error' })).toBeNull();
+  });
+
   it('breadcrumb URLs lose their query strings', () => {
     const crumb = scrubBreadcrumb({
       category: 'fetch',

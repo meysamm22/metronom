@@ -1,6 +1,11 @@
 import type { Song, Section } from './types';
 import { supabase, isSupabaseConfigured } from './supabase';
-import { isNetworkError, reportError } from './report';
+import {
+  isNetworkError,
+  reportAuthError,
+  reportError,
+  reportWarning,
+} from './report';
 
 /**
  * Local-first song store.
@@ -169,7 +174,11 @@ export async function syncWithRemote(): Promise<Song[] | null> {
   try {
     const {
       data: { user },
+      error: userError,
     } = await supabase.auth.getUser();
+    // Otherwise a login problem looks like being signed out, and sync just
+    // stops without a trace.
+    if (userError) reportAuthError(userError, 'auth.get-user');
     if (!user) return null;
 
     // Push queued local changes first so they win over stale remote rows.
@@ -195,8 +204,9 @@ export async function syncWithRemote(): Promise<Song[] | null> {
           song_ids: ids,
         });
         if (error?.code === 'PGRST202') {
-          // Database not migrated yet: keep the op for later, and don't let
-          // it block syncing songs.
+          // Database not migrated: keep the op for later, and don't let it
+          // block syncing songs.
+          reportWarning('set_song_order is missing', 'store.order-missing');
           done = false;
         } else if (error) {
           throw error;
@@ -216,7 +226,8 @@ export async function syncWithRemote(): Promise<Song[] | null> {
       .order('position', { ascending: true, nullsFirst: false })
       .order('created_at', { ascending: true });
     if (error?.code === '42703') {
-      // No position column yet (database not migrated).
+      // No position column (database not migrated).
+      reportWarning('songs.position is missing', 'store.position-missing');
       positionSynced = false;
       ({ data, error } = await supabase
         .from('songs')

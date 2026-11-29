@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import type { Song } from './types';
 import { supabase, isSupabaseConfigured } from './supabase';
@@ -11,6 +11,7 @@ import {
   saveSongOrder,
 } from './store';
 import { demoSongs } from './demoSongs';
+import { reportAuthError, reportWarning } from './report';
 import Auth from './components/Auth';
 import SongList from './components/SongList';
 import SongEditor from './components/SongEditor';
@@ -36,6 +37,8 @@ function seedDemosIfNeeded(): void {
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
+  /** True while the user is logging out, so that isn't reported as a problem. */
+  const loggingOut = useRef(false);
   const [authReady, setAuthReady] = useState(!isSupabaseConfigured);
   const [localOk, setLocalOk] = useState(
     () => localStorage.getItem(LOCAL_OK_KEY) === '1'
@@ -59,13 +62,23 @@ export default function App() {
 
     supabase.auth
       .getSession()
-      .then(({ data: { session } }) => applySession(session))
-      .catch(() => setSession(null))
+      .then(({ data: { session }, error }) => {
+        if (error) reportAuthError(error, 'auth.restore');
+        applySession(session);
+      })
+      .catch((e) => {
+        reportAuthError(e, 'auth.restore');
+        setSession(null);
+      })
       .finally(() => setAuthReady(true));
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      // Supabase drops an expired or revoked login with only this event.
+      if (event === 'SIGNED_OUT' && !loggingOut.current) {
+        reportWarning('Login ended without logging out', 'auth.session-ended');
+      }
       applySession(session);
     });
 
@@ -137,10 +150,16 @@ export default function App() {
 
   const handleLogout = async () => {
     if (session) {
+      loggingOut.current = true;
       try {
-        await supabase.auth.signOut();
-      } catch {
-        // Offline sign-out: clear local state anyway.
+        // Returns most errors instead of throwing them.
+        const { error } = await supabase.auth.signOut();
+        if (error) reportAuthError(error, 'auth.sign-out');
+      } catch (e) {
+        // Clear local state anyway.
+        reportAuthError(e, 'auth.sign-out');
+      } finally {
+        loggingOut.current = false;
       }
       clearLocalData();
       localStorage.removeItem(SEEDED_KEY);

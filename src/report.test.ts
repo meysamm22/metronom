@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   installGlobalHandlers,
   isNetworkError,
+  reportAuthError,
   reportError,
   reportWarning,
   resetReportLimits,
@@ -97,5 +98,35 @@ describe('isNetworkError', () => {
 
   it('server errors are real errors', () => {
     expect(isNetworkError({ code: '42501', message: 'permission denied' })).toBe(false);
+  });
+});
+
+describe('login errors', () => {
+  const authError = (name: string, status: number, code?: string) =>
+    Object.assign(new Error('Email address "me@example.com" is invalid'), { name, status, code });
+
+  it('sends type, code and status, but never the message', () => {
+    reportAuthError(authError('AuthApiError', 400, 'refresh_token_not_found'), 'auth.restore');
+    reportAuthError(authError('AuthRetryableFetchError', 503), 'auth.sign-in');
+    expect(reports.map((r) => [r.where, r.error.message, r.extra])).toEqual([
+      ['auth.restore', 'AuthApiError [refresh_token_not_found]', { status: 400 }],
+      ['auth.sign-in', 'AuthRetryableFetchError', { status: 503 }],
+    ]);
+    expect(reports.map((r) => r.error.stack).join()).not.toContain('me@example.com');
+  });
+
+  it.each([
+    ['a wrong password', authError('AuthApiError', 400, 'invalid_credentials')],
+    ['being signed out', authError('AuthSessionMissingError', 400)],
+    ['no connection', authError('AuthRetryableFetchError', 0)],
+    ['a failed fetch', new TypeError('Load failed')],
+  ])('%s is not reported', (_, error) => {
+    reportAuthError(error, 'auth.sign-in');
+    expect(reports).toEqual([]);
+  });
+
+  it('a wrong API key is reported, although it is also a 4xx', () => {
+    reportAuthError(authError('AuthApiError', 401), 'auth.sign-in');
+    expect(reports).toHaveLength(1);
   });
 });

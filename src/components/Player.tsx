@@ -20,6 +20,8 @@ export default function Player({ song, onBack }: Props) {
   const [beatInfo, setBeatInfo] = useState<BeatInfo | null>(null);
   const [finished, setFinished] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
+  /** Bumped by every Play/Stop tap, so a slow failed start can't stop a newer one. */
+  const attemptRef = useRef(0);
   const beatKeyRef = useRef(0);
   const [beatKey, setBeatKey] = useState(0);
 
@@ -41,13 +43,23 @@ export default function Player({ song, onBack }: Props) {
     setBeatInfo(null);
   }, []);
 
+  const handleInterrupted = useCallback(() => {
+    setPlaying(false);
+    setBeatInfo(null);
+    setNotice({
+      kind: 'error',
+      text: 'The audio was interrupted (for example by a phone call), so the click stopped. Tap Play to start the song again.',
+    });
+  }, []);
+
   useEffect(() => {
-    engineRef.current?.setCallbacks(handleBeat, handleFinish);
-  }, [handleBeat, handleFinish]);
+    engineRef.current?.setCallbacks(handleBeat, handleFinish, handleInterrupted);
+  }, [handleBeat, handleFinish, handleInterrupted]);
 
   const togglePlay = async () => {
     const engine = engineRef.current;
     if (!engine) return;
+    const attempt = ++attemptRef.current;
 
     if (playing) {
       engine.stop();
@@ -68,14 +80,15 @@ export default function Player({ song, onBack }: Props) {
           });
         }
       } catch (e) {
-        // Without this the button would say "Stop" while nothing plays.
-        engine.stop();
-        setPlaying(false);
-        setBeatInfo(null);
         reportError(e, 'player.start', {
           bpm: song.bpm,
           timeSignature: song.timeSignature,
         });
+        if (attempt !== attemptRef.current) return;
+        // Without this the button would say "Stop" while nothing plays.
+        engine.stop();
+        setPlaying(false);
+        setBeatInfo(null);
         setNotice({
           kind: 'error',
           text: "Couldn't start the audio. Tap Play to try again. If it keeps happening, close and reopen the app.",

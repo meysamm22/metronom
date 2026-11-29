@@ -50,7 +50,17 @@ npm run test:watch  # re-run on save
 
 All errors go through `src/report.ts`. In release builds of the iOS/Android apps they are sent to Sentry (EU region, Frankfurt); development builds and the website send nothing. No personal data is sent: no user, IP, email or song content (see `src/sentry.ts`).
 
-- `VITE_SENTRY_DSN` in `.env` turns it on. The DSN is public by design (it can only send reports).
+**Every caught error must be reported.** Lint fails if a `catch` or `.catch()` in `src/` doesn't call one of these:
+
+- `reportError(error, 'area.what')`: anything unexpected.
+- `reportAuthError(error, 'auth.what')`: login and session errors. Never sends the message (it can contain an email), and skips wrong passwords, being signed out and being offline.
+- `reportWarning('text', 'area.what')`: problems without an error, such as late clicks or interrupted audio.
+
+Lint can't see errors that are returned instead of thrown (Supabase's `{ error }`), or Swift and Java code, so check those by hand. In native code use `SentrySDK.capture(error:)` or `Sentry.captureException(e)`.
+
+Sentry starts twice: first natively (`AppDelegate.swift`, `SegnoCueApplication.java`) to catch crashes at launch, then from `src/sentry.ts` with the full settings. When updating `@sentry/capacitor`, update the `sentry-android` version in `android/app/build.gradle` to match.
+
+- `VITE_SENTRY_DSN` in `.env` turns it on (run `npm run sync` after changing it). The DSN is public by design (it can only send reports).
 - Readable stack traces: create `.env.sentry-build-plugin` (gitignored) with `SENTRY_AUTH_TOKEN`, `SENTRY_ORG` and `SENTRY_PROJECT`. Builds then upload source maps and delete them, so they never ship.
 - Check that reports arrive: `VITE_SENTRY_TEST=1 npm run sync`, run the app once, then rebuild normally with `npm run sync`. Never ship a test build.
 

@@ -34,6 +34,8 @@ const fake = vi.hoisted(() => {
     log: [] as string[],
     /** Phone says online but requests fail (e.g. captive Wi-Fi). */
     networkDown: false,
+    /** Login error that getUser() returns (it doesn't throw). */
+    authError: null as Error | null,
   };
 
   const byPosition = (a: Row, b: Row) =>
@@ -44,6 +46,7 @@ const fake = vi.hoisted(() => {
       getUser: async () => {
         if (state.networkDown) throw new TypeError('Failed to fetch');
         state.log.push('getUser');
+        if (state.authError) return { data: { user: null }, error: state.authError };
         return { data: { user: state.user } };
       },
     },
@@ -180,6 +183,7 @@ beforeEach(() => {
   server.clock = 0;
   server.log = [];
   server.networkDown = false;
+  server.authError = null;
   net.onLine = true;
   vi.stubGlobal('navigator', net);
   vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -478,6 +482,36 @@ describe('error reports', () => {
     expect(reports.map((r) => r.where)).toEqual(['store.sync']);
     expect(reports[0].error.message).toContain('500');
     expect(JSON.stringify(reports)).not.toContain('Private');
+  });
+
+  it('a login error that stops sync is reported; being signed out is not', async () => {
+    const store = await newDevice();
+    const reports = await captureReports();
+    server.authError = Object.assign(new Error('x'), { name: 'AuthSessionMissingError' });
+    expect(await store.syncWithRemote()).toBeNull();
+    expect(reports).toEqual([]);
+
+    server.authError = Object.assign(new Error('me@example.com'), {
+      name: 'AuthApiError',
+      code: 'refresh_token_not_found',
+      status: 400,
+    });
+    expect(await store.syncWithRemote()).toBeNull();
+    expect(reports.map((r) => [r.where, r.error.message])).toEqual([
+      ['auth.get-user', 'AuthApiError [refresh_token_not_found]'],
+    ]);
+  });
+
+  it('a database missing the song-order migration is reported', async () => {
+    const store = await newDevice();
+    const reports = await captureReports();
+    server.migrated = false;
+    store.saveSongOrder(['a']);
+    await settle();
+    expect(reports.map((r) => r.where)).toEqual([
+      'store.order-missing',
+      'store.position-missing',
+    ]);
   });
 
   it('having no connection is not reported', async () => {

@@ -1,6 +1,7 @@
 import UIKit
 import AVFoundation
 import Capacitor
+import Sentry
 
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -8,6 +9,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        startCrashReporting()
+
         // Playback category: clicks/cues ignore the ring/silent switch and keep
         // playing with the screen locked. mixWithOthers lets the metronome run
         // alongside backing tracks from other apps.
@@ -16,9 +19,40 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
         } catch {
+            SentrySDK.capture(error: error) { scope in
+                scope.setTag(value: "ios.audio-session", key: "where")
+            }
             print("Failed to configure AVAudioSession: \(error)")
         }
         return true
+    }
+
+    /// Starts Sentry before the web code loads, to catch early crashes and
+    /// native errors. The web code (src/sentry.ts) starts it again with the
+    /// full settings, so this only needs the basics. Same privacy rules: no
+    /// user data. The DSN comes from .env through capacitor.config.ts.
+    ///
+    /// Every Swift `catch` must report with SentrySDK.capture(error:).
+    private func startCrashReporting() {
+        guard let url = Bundle.main.url(forResource: "capacitor.config", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let plugins = config["plugins"] as? [String: Any],
+              let settings = plugins["CrashReporting"] as? [String: Any],
+              let dsn = settings["dsn"] as? String else { return }
+
+        SentrySDK.start { options in
+            options.dsn = dsn
+            options.sendDefaultPii = false
+            // The web code turns these on; here they would run twice.
+            options.enableAutoSessionTracking = false
+            options.enableAppHangTracking = false
+            options.enableWatchdogTerminationTracking = false
+            options.beforeSend = { event in
+                event.user = nil
+                return event
+            }
+        }
     }
 
     func applicationWillResignActive(_ application: UIApplication) {

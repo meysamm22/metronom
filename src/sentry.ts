@@ -1,8 +1,8 @@
 import * as Sentry from '@sentry/capacitor';
 import { init as reactInit } from '@sentry/react';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import type { Breadcrumb, ErrorEvent } from '@sentry/react';
-import { setReporter, type Report } from './report';
+import { reportError, setReporter, type Report } from './report';
 
 /*
  * Crash and error reporting (Sentry, EU region / Frankfurt).
@@ -23,7 +23,25 @@ function stripQuery(url: unknown): unknown {
   return typeof url === 'string' ? url.split('?')[0] : url;
 }
 
+const EMAIL = /[^\s@"'<>()]+@[^\s@"'<>()]+\.[^\s@"'<>()]+/g;
+
+function redactEmails(text: string): string {
+  return text.replace(EMAIL, '[email]');
+}
+
+/**
+ * Last stop before anything is sent, including errors Sentry catches itself.
+ */
 export function scrubEvent(event: ErrorEvent): ErrorEvent {
+  if (event.message) event.message = redactEmails(event.message);
+  for (const exception of event.exception?.values ?? []) {
+    if (exception.type === 'SyntaxError') {
+      // JSON.parse quotes the text it failed on, which can be song data.
+      exception.value = 'Invalid data (content removed)';
+    } else if (exception.value) {
+      exception.value = redactEmails(exception.value);
+    }
+  }
   delete event.user;
   delete event.server_name;
   if (event.request) {
@@ -37,6 +55,8 @@ export function scrubEvent(event: ErrorEvent): ErrorEvent {
 }
 
 export function scrubBreadcrumb(crumb: Breadcrumb): Breadcrumb | null {
+  // Console output holds raw error messages, which aren't cleaned.
+  if (crumb.category === 'console') return null;
   if (crumb.data && 'url' in crumb.data) {
     crumb.data = { ...crumb.data, url: stripQuery(crumb.data.url) };
   }
@@ -57,8 +77,23 @@ export function forward({ level, where, error, extra }: Report): void {
   });
 }
 
+/**
+ * AppDelegate.swift starts Sentry early to catch launch crashes. On iOS that
+ * start must be closed before a new one. Plugin calls run one at a time and
+ * in order there, so this finishes before Sentry.init() below. On Android the
+ * new start replaces the early one (see SegnoCueApplication.java).
+ */
+function closeEarlyStart(): void {
+  if (Capacitor.getPlatform() !== 'ios') return;
+  registerPlugin<{ closeNativeSdk(): Promise<void> }>('SentryCapacitor')
+    .closeNativeSdk()
+    .catch((e) => reportError(e, 'sentry.close-early'));
+}
+
 export function initSentry(): void {
   if (!dsn || !import.meta.env.PROD || !Capacitor.isNativePlatform()) return;
+
+  closeEarlyStart();
 
   Sentry.init(
     {

@@ -3,7 +3,7 @@ import { KeepAwake } from '@capacitor-community/keep-awake';
 import type { Song, BeatInfo } from './types';
 import { getBeatsPerBar, getAccentBeats, SILENT_CUE } from './types';
 import { preloadAllCueBuffers, getCueBuffer } from './cueAudio';
-import { reportError, reportWarning } from './report';
+import { reportError, reportWarning, toError } from './report';
 
 /**
  * Safari 17+ / iOS WKWebView expose navigator.audioSession. Setting it to
@@ -15,9 +15,10 @@ function requestPlaybackAudioSession(): void {
   if (nav.audioSession) {
     try {
       nav.audioSession.type = 'playback';
-    } catch {
+    } catch (e) {
       // Older WebKit: property exists but is read-only. Native AVAudioSession
       // config in the iOS app covers this case.
+      reportWarning(toError(e).message, 'audio.session-type');
     }
   }
 }
@@ -45,6 +46,33 @@ function audioContext(): AudioContext {
   return sharedCtx;
 }
 
+const RESUME_TIMEOUT_MS = 5000;
+
+/**
+ * resume() can stay pending forever while another app (e.g. a phone call)
+ * owns the audio, so give up after a while instead of silently waiting.
+ */
+async function resumeContext(ctx: AudioContext): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Audio did not start in time (${ctx.state})`)),
+      RESUME_TIMEOUT_MS
+    );
+  });
+  try {
+    await Promise.race([ctx.resume(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function allowSleep(): void {
+  KeepAwake.allowSleep().catch((e) => {
+    if (Capacitor.isNativePlatform()) reportError(e, 'audio.allow-sleep');
+  });
+}
+
 /** Cue words in the song whose recording failed to load. */
 function missingCueWords(song: Song): string[] {
   const words = new Set(song.sections.flatMap((s) => s.cue?.words ?? []));
@@ -53,6 +81,7 @@ function missingCueWords(song: Song): string[] {
 
 export type BeatCallback = (info: BeatInfo) => void;
 export type FinishCallback = () => void;
+export type InterruptedCallback = () => void;
 
 /**
  * High-precision metronome engine using Web Audio API look-ahead scheduling.
@@ -73,21 +102,33 @@ export class AudioEngine {
   private song: Song | null = null;
   private onBeat: BeatCallback | null = null;
   private onFinish: FinishCallback | null = null;
+  private onInterrupted: InterruptedCallback | null = null;
 
   /** Clicks this run that were handed to the audio clock after their time. */
   private lateCount = 0;
   private maxLateMs = 0;
 
+  /** For spotting an audio clock that has stopped without any error. */
+  private lastClock = -1;
+  private frozenTicks = 0;
+
   private readonly SCHEDULE_AHEAD = 0.1;
   private readonly LOOKAHEAD_MS = 25;
+  /** ~2 s of scheduler ticks; longer than a slow Bluetooth start. */
+  private readonly FROZEN_TICKS = 80;
 
   get isPlaying() {
     return this._isPlaying;
   }
 
-  setCallbacks(onBeat: BeatCallback, onFinish: FinishCallback) {
+  setCallbacks(
+    onBeat: BeatCallback,
+    onFinish: FinishCallback,
+    onInterrupted?: InterruptedCallback
+  ) {
     this.onBeat = onBeat;
     this.onFinish = onFinish;
+    this.onInterrupted = onInterrupted ?? null;
   }
 
   /**
@@ -108,7 +149,7 @@ export class AudioEngine {
     });
 
     this.ctx = audioContext();
-    await this.ctx.resume();
+    await resumeContext(this.ctx);
 
     if (!clickAccentBuf) clickAccentBuf = await this.renderClick(1000, 0.7);
     if (!clickNormalBuf) clickNormalBuf = await this.renderClick(800, 0.35);
@@ -117,6 +158,10 @@ export class AudioEngine {
 
     // Stopped (or restarted) while loading: don't start this run.
     if (run !== this.runId) return [];
+    // Interrupted again while loading: playing now would be silent.
+    if (this.ctx.state !== 'running') {
+      throw new Error(`Audio is not running (${this.ctx.state})`);
+    }
 
     // Each failed load is already reported by cueAudio (and retried on the
     // next start); here the player just needs to know which cues are silent.
@@ -124,6 +169,9 @@ export class AudioEngine {
 
     this.lateCount = 0;
     this.maxLateMs = 0;
+    this.lastClock = -1;
+    this.frozenTicks = 0;
+    this.ctx.addEventListener('statechange', this.handleStateChange);
     this.sectionIdx = 0;
     this.barInSection = 0;
     this.beatInBar = 0;
@@ -137,13 +185,45 @@ export class AudioEngine {
 
   stop() {
     this.reportLateClicks();
+    this.ctx?.removeEventListener('statechange', this.handleStateChange);
     this._isPlaying = false;
     this.runId++;
     if (this.timerID !== null) {
       window.clearInterval(this.timerID);
       this.timerID = null;
     }
-    KeepAwake.allowSleep().catch(() => {});
+    allowSleep();
+  }
+
+  private handleStateChange = () => {
+    if (this._isPlaying && this.ctx && this.ctx.state !== 'running') {
+      this.interrupt(this.ctx.state);
+    }
+  };
+
+  /**
+   * The system took the audio away mid-song (phone call, Siri...). No error
+   * is thrown: the audio clock just stops. Stop the song rather than let the
+   * click come back later, out of time with the band.
+   */
+  private interrupt(reason: string) {
+    const song = this.song;
+    this.stop();
+    reportWarning('Audio interrupted while playing', 'audio.interrupted', {
+      reason,
+      bpm: song?.bpm,
+      timeSignature: song?.timeSignature,
+      platform: Capacitor.getPlatform(),
+    });
+    this.onInterrupted?.();
+  }
+
+  /** True when the clock has stood still although the state says "running". */
+  private clockStopped(): boolean {
+    const now = this.ctx!.currentTime;
+    this.frozenTicks = now === this.lastClock ? this.frozenTicks + 1 : 0;
+    this.lastClock = now;
+    return this.frozenTicks >= this.FROZEN_TICKS;
   }
 
   /**
@@ -183,6 +263,10 @@ export class AudioEngine {
 
   private scheduler() {
     if (!this.ctx || !this.song || !this._isPlaying) return;
+    if (this.clockStopped()) {
+      this.interrupt('clock-stopped');
+      return;
+    }
 
     while (this.nextBeatTime < this.ctx.currentTime + this.SCHEDULE_AHEAD) {
       this.scheduleBeat(this.nextBeatTime);
@@ -284,7 +368,7 @@ export class AudioEngine {
             window.clearInterval(this.timerID);
             this.timerID = null;
           }
-          KeepAwake.allowSleep().catch(() => {});
+          allowSleep();
           this.reportLateClicks();
           const run = this.runId;
           setTimeout(() => {
