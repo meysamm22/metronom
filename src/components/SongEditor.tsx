@@ -353,10 +353,10 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
                       <div>
                         <button
                           onClick={() => toggleCue(idx)}
-                          className={`text-sm px-3 py-1.5 rounded-lg font-medium transition-colors ${
+                          className={`text-sm px-3 py-1.5 rounded-lg font-medium border transition-colors ${
                             section.cue
-                              ? 'bg-amber-600/20 text-amber-400 border border-amber-600/30'
-                              : 'bg-slate-700 text-slate-400 hover:text-white'
+                              ? 'bg-amber-600/20 text-amber-400 border-amber-600/30'
+                              : 'bg-indigo-600 text-white border-indigo-500 hover:bg-indigo-700 active:bg-indigo-800'
                           }`}
                         >
                           {section.cue ? 'Cue on' : '+ Add cue'}
