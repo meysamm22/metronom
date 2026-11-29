@@ -45,7 +45,12 @@ npm run test:watch  # re-run on save
 - `src/types.test.ts`: every time signature's beats, accents, grouping and default cue; demo songs are playable.
 - `src/store.test.ts`: offline saving, the upload queue, sync with a fake Supabase, and song order across devices (including before the order migration).
 - `src/session.test.ts`: logging out with the real Supabase client (online, offline, bad Wi-Fi, server error, expired login), including reopening the app.
+- `src/onboarding.test.ts`, `src/tour.test.ts`, `src/welcomeArt.test.ts`: who sees the welcome pages and tour, every tour step still points at something on screen, and the welcome drawings.
 - `src/report.test.ts`, `src/sentry.test.ts`, `src/cueAudio.test.ts`: error reporting, what data leaves the phone, cue loading on iOS.
+
+## Welcome pages and tour
+
+New users see two welcome pages (`Welcome.tsx`) and then a six-step tour (`Tour.tsx`), each once per device. People already using the app see neither; the **?** button starts the tour again. Steps are in `src/tour.ts` and point at elements with a matching `data-tour` attribute, so keep those when changing the screens.
 
 ## Error reporting (Sentry)
 

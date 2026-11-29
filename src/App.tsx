@@ -14,10 +14,19 @@ import {
 import { demoSongs } from './demoSongs';
 import { reportAuthError, reportWarning } from './report';
 import { logOut, logOutWarning } from './session';
+import {
+  markTourDone,
+  markWelcomeSeen,
+  skipForExistingUser,
+  tourPending,
+  welcomePending,
+} from './onboarding';
 import Auth from './components/Auth';
 import SongList from './components/SongList';
 import SongEditor from './components/SongEditor';
 import Player from './components/Player';
+import Tour from './components/Tour';
+import Welcome from './components/Welcome';
 
 type View = 'list' | 'player' | 'editor';
 
@@ -46,6 +55,11 @@ export default function App() {
     () => localStorage.getItem(LOCAL_OK_KEY) === '1'
   );
   const [view, setView] = useState<View>('list');
+  const [welcoming, setWelcoming] = useState(() => {
+    skipForExistingUser(localStorage.getItem(LOCAL_OK_KEY) === '1');
+    return welcomePending();
+  });
+  const [touring, setTouring] = useState(tourPending);
   // Local store is synchronous: songs are available on first render, offline.
   const [songs, setSongs] = useState<Song[]>(() => loadSongs());
   const [selectedSong, setSelectedSong] = useState<Song | null>(null);
@@ -177,6 +191,18 @@ export default function App() {
     setLocalOk(true);
   };
 
+  const handleWelcomeDone = () => {
+    markWelcomeSeen();
+    setWelcoming(false);
+  };
+
+  const handleTourDone = useCallback(() => {
+    markTourDone();
+    setTouring(false);
+  }, []);
+
+  if (welcoming) return <Welcome onDone={handleWelcomeDone} />;
+
   if (!authReady && !localOk) {
     return (
       <div className="flex items-center justify-center h-full bg-slate-900 text-slate-500">
@@ -193,27 +219,30 @@ export default function App() {
     return <Player song={selectedSong} onBack={handleBack} />;
   }
 
-  if (view === 'editor') {
-    return (
-      <SongEditor
-        song={editingSong}
-        onSave={handleSave}
-        onCancel={() => setView('list')}
-      />
-    );
-  }
-
+  // The tour starts on the list and continues in the editor.
   return (
-    <SongList
-      songs={songs}
-      loading={false}
-      signedIn={!!session}
-      onSelect={handleSelect}
-      onEdit={handleEdit}
-      onDelete={handleDelete}
-      onReorder={handleReorder}
-      onNew={handleNew}
-      onLogout={handleLogout}
-    />
+    <>
+      {view === 'editor' ? (
+        <SongEditor
+          song={editingSong}
+          onSave={handleSave}
+          onCancel={() => setView('list')}
+        />
+      ) : (
+        <SongList
+          songs={songs}
+          loading={false}
+          signedIn={!!session}
+          onSelect={handleSelect}
+          onEdit={handleEdit}
+          onDelete={handleDelete}
+          onReorder={handleReorder}
+          onNew={handleNew}
+          onLogout={handleLogout}
+          onHelp={() => setTouring(true)}
+        />
+      )}
+      {touring && <Tour onDone={handleTourDone} />}
+    </>
   );
 }

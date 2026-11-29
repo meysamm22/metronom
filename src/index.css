@@ -6,6 +6,9 @@
   --font-display: 'Fraunces Variable', ui-serif, Georgia, serif;
 }
 
+/* Small phones. */
+@custom-variant short (@media (max-height: 700px));
+
 :root {
   --accent: #6366f1;
   --accent-glow: #818cf8;
@@ -67,6 +70,77 @@ input, select, textarea {
 
 .beat-pulse {
   animation: pulse-beat 0.15s ease-out;
+}
+
+/* Welcome pages. */
+.road-space {
+  container-type: size;
+}
+/* The bottom of the road may be cropped to fill tall spaces. In short ones the
+   drawing gets narrower instead, so the road always stays in view; its
+   scenery continues past the sides. */
+.road-art {
+  display: block;
+  width: 100%;
+  width: min(100cqw, 115cqh);
+  height: 100%;
+  margin: 0 auto;
+  overflow: visible;
+}
+.sound-bar {
+  transform-box: fill-box;
+  transform-origin: bottom;
+  animation: sound-bar 1.6s ease-in-out infinite alternate;
+}
+@keyframes sound-bar {
+  from { transform: scaleY(1); }
+  to { transform: scaleY(0.45); }
+}
+.ring-bar {
+  transform-box: fill-box;
+  transform-origin: bottom;
+  transition: transform 0.14s ease-out, fill 0.14s ease-out;
+}
+.beat-word {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: beat-word 0.2s ease-out;
+}
+@keyframes beat-word {
+  from { transform: scale(0.8); opacity: 0.3; }
+}
+.pages {
+  scrollbar-width: none;
+}
+.pages::-webkit-scrollbar {
+  display: none;
+}
+
+/* Learning tour. */
+/* Lets even the last element scroll to the top, so the card fits below it. */
+:root[data-touring] .tour-scroll {
+  padding-bottom: 70vh;
+}
+.tour-spotlight {
+  border-radius: 18px;
+  box-shadow: 0 0 0 200vmax rgb(2 6 23 / 0.8);
+  outline: 2px solid #fbbf24;
+  transition: top 0.3s ease, left 0.3s ease, width 0.3s ease, height 0.3s ease;
+}
+.tour-card {
+  transition: top 0.3s ease;
+}
+.tour-tap {
+  animation: tour-tap 1.2s ease-out infinite;
+}
+@keyframes tour-tap {
+  from { outline-offset: 0; outline-color: #fbbf24; }
+  to { outline-offset: 10px; outline-color: rgb(251 191 36 / 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sound-bar, .beat-word, .tour-tap { animation: none; }
+  .ring-bar, .tour-spotlight, .tour-card { transition: none; }
 }
 
 /* Tempo slider: thick track, big thumb for touch. */

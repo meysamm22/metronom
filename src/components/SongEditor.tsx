@@ -201,28 +201,30 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
       </div>
 
       {/* Form */}
-      <div className="flex-1 overflow-y-auto px-4 py-4 pb-24 space-y-5">
+      <div className="tour-scroll flex-1 overflow-y-auto px-4 py-4 pb-24 space-y-5">
         {/* Song basics */}
-        <div>
-          <label className="block text-sm text-slate-400 mb-1">Song name</label>
-          <input
-            className={inputClass}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Song title"
-          />
+        <div data-tour="song-info" className="space-y-5 scroll-mt-4">
+          <div>
+            <label className="block text-sm text-slate-400 mb-1">Song name</label>
+            <input
+              className={inputClass}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Song title"
+            />
+          </div>
+
+          <div>
+            <label className="block text-sm text-slate-400 mb-1">Tempo</label>
+            <BpmControl
+              value={bpm}
+              onChange={setBpm}
+              unitHint={ts.endsWith('/8') ? 'eighth notes' : undefined}
+            />
+          </div>
         </div>
 
-        <div>
-          <label className="block text-sm text-slate-400 mb-1">Tempo</label>
-          <BpmControl
-            value={bpm}
-            onChange={setBpm}
-            unitHint={ts.endsWith('/8') ? 'eighth notes' : undefined}
-          />
-        </div>
-
-        <div>
+        <div data-tour="time-signature" className="scroll-mt-4">
           <label className="block text-sm text-slate-400 mb-1">
             Time signature
           </label>
@@ -316,7 +318,10 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
                       </div>
 
                       {/* Section fields */}
-                      <div className="flex gap-3 mb-3">
+                      <div
+                        data-tour={idx === 0 ? 'section' : undefined}
+                        className="flex gap-3 mb-3 scroll-mt-28"
+                      >
                         <div className="flex-1">
                           <label className="block text-xs text-slate-500 mb-1">
                             Name
@@ -352,8 +357,9 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
                       {/* Cue toggle */}
                       <div>
                         <button
+                          data-tour={idx === 0 ? 'add-cue' : undefined}
                           onClick={() => toggleCue(idx)}
-                          className={`text-sm px-3 py-1.5 rounded-lg font-medium border transition-colors ${
+                          className={`scroll-mt-28 text-sm px-3 py-1.5 rounded-lg font-medium border transition-colors ${
                             section.cue
                               ? 'bg-amber-600/20 text-amber-400 border-amber-600/30'
                               : 'bg-indigo-600 text-white border-indigo-500 hover:bg-indigo-700 active:bg-indigo-800'
@@ -365,7 +371,10 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
 
                       {/* Cue config */}
                       {section.cue && (
-                        <div className="mt-3 pl-3 border-l-2 border-amber-600/30">
+                        <div
+                          data-tour={idx === 0 ? 'cue-settings' : undefined}
+                          className="mt-3 pl-3 border-l-2 border-amber-600/30 scroll-mt-4"
+                        >
                           <div className="mb-2">
                             <label className="block text-xs text-slate-500 mb-1">
                               Play cue on bar #

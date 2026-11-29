@@ -1,16 +1,18 @@
+import type { SVGProps } from 'react';
+
 /**
  * The segno sign (𝄋): the score marking that tells players where to go next.
  * Drawn as SVG because many phone fonts lack the musical-symbol glyph.
  */
-export function SegnoMark({ className = '' }: { className?: string }) {
+export function SegnoMark(props: SVGProps<SVGSVGElement>) {
   return (
     <svg
       viewBox="0 0 32 32"
-      className={className}
       fill="none"
       stroke="currentColor"
       strokeLinecap="round"
       aria-hidden
+      {...props}
     >
       {/* Same geometry as the app icon (assets/build-icons.mjs). The S
           leans and is wider than a letter S, and the slash is long and

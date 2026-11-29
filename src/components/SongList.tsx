@@ -52,6 +52,14 @@ const TrashIcon = () => (
   </svg>
 );
 
+const HelpIcon = () => (
+  <svg {...iconProps}>
+    <circle cx={12} cy={12} r={9} />
+    <path d="M9.5 9.5a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.1.9-1.1 1.8" />
+    <path d="M12 16.8v.1" />
+  </svg>
+);
+
 const GripIcon = () => (
   <svg width={22} height={22} viewBox="0 0 24 24" fill="currentColor" aria-hidden>
     {[6, 12, 18].map((y) =>
@@ -70,6 +78,7 @@ interface Props {
   onReorder: (songs: Song[]) => void;
   onNew: () => void;
   onLogout: () => void;
+  onHelp: () => void;
 }
 
 interface RowProps {
@@ -161,6 +170,7 @@ export default function SongList({
   onReorder,
   onNew,
   onLogout,
+  onHelp,
 }: Props) {
   const sensors = useSensors(
     // A few px of movement before a drag starts, so taps on the handle
@@ -189,12 +199,22 @@ export default function SongList({
           </h1>
           <p className="text-sm text-slate-500 mt-1.5">{TAGLINE}</p>
         </div>
-        <button
-          onClick={onLogout}
-          className="text-sm text-slate-500 hover:text-slate-300 transition-colors px-3 py-1.5 rounded-lg hover:bg-slate-800"
-        >
-          {signedIn ? 'Log out' : 'Log in'}
-        </button>
+        <div className="flex items-center gap-1 flex-shrink-0">
+          <button
+            onClick={onHelp}
+            className="text-slate-500 hover:text-slate-300 active:text-indigo-400 p-2"
+            title="How it works"
+            aria-label="How it works"
+          >
+            <HelpIcon />
+          </button>
+          <button
+            onClick={onLogout}
+            className="text-sm text-slate-500 hover:text-slate-300 transition-colors px-2 py-1.5 rounded-lg hover:bg-slate-800"
+          >
+            {signedIn ? 'Log out' : 'Log in'}
+          </button>
+        </div>
       </div>
 
       {/* Song list */}
@@ -243,6 +263,7 @@ export default function SongList({
       {/* New song button */}
       <div className="px-4 pb-8 pt-4 border-t border-slate-800">
         <button
+          data-tour="new-song"
           onClick={onNew}
           className="w-full py-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold text-lg transition-colors"
         >
