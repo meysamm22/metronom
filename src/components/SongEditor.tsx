@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import type { Song, Section, TimeSignature, CueConfig } from '../types';
 import {
   getBeatsPerBar,
@@ -7,6 +8,7 @@ import {
   SILENT_CUE,
 } from '../types';
 import { SECTION_NAMES, CUE_WORDS } from '../cueAudio';
+import { discardWarning, findProblems, problemMessage } from '../songForm';
 import BpmControl from './BpmControl';
 import TimeSignaturePicker from './TimeSignaturePicker';
 
@@ -14,6 +16,19 @@ interface Props {
   song?: Song;
   onSave: (song: Song) => void;
   onCancel: () => void;
+}
+
+const FIELD =
+  'w-full bg-slate-800 border rounded-lg px-3 py-2 text-white focus:outline-none';
+const inputClass = `${FIELD} border-slate-600 focus:border-indigo-500`;
+const invalidClass = `${FIELD} border-red-500 focus:border-red-400`;
+
+function FieldError({ id, text }: { id: string; text: string }) {
+  return (
+    <p id={id} className="text-xs text-red-400 mt-1">
+      {text}
+    </p>
+  );
 }
 
 function emptySection(): Section {
@@ -29,6 +44,17 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
   );
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
   const [reversedOrder, setReversedOrder] = useState(false);
+  /** Problems are shown once Save has been tried, then update while typing. */
+  const [triedSaving, setTriedSaving] = useState(false);
+  const form = useRef<HTMLDivElement>(null);
+
+  const draft = { name, bpm, timeSignature: ts, sections };
+  /** The form as it was opened, to know if Cancel would lose anything. */
+  const [opened] = useState(draft);
+
+  const problems = findProblems(name, sections);
+  const message = triedSaving ? problemMessage(problems) : null;
+  const showSongName = triedSaving && problems.songName;
 
   const toggleCollapse = (idx: number) => {
     setCollapsed((prev) => {
@@ -151,9 +177,38 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
     });
   };
 
+  const handleCancel = () => {
+    const warning = discardWarning(opened, draft, !song);
+    if (warning && !confirm(warning)) return;
+    onCancel();
+  };
+
   const handleSave = () => {
-    if (!name.trim()) return;
-    if (sections.some((s) => !s.name.trim() || s.bars < 1)) return;
+    if (problemMessage(problems)) {
+      // Updates the screen right away: phones only open the keyboard if the
+      // field gets focus during the tap itself.
+      flushSync(() => {
+        setTriedSaving(true);
+        setCollapsed((prev) => {
+          const next = new Set(prev);
+          for (const i of [...problems.sectionNames, ...problems.sectionBars]) {
+            next.delete(i);
+          }
+          return next;
+        });
+      });
+      const area = form.current;
+      const first = area?.querySelector<HTMLElement>('[aria-invalid="true"]');
+      if (area && first) {
+        // Not scrollIntoView(): with the keyboard open, iOS would also push
+        // the whole page up, under the status bar. Near the top, the field
+        // stays clear of the keyboard.
+        area.scrollTop +=
+          first.getBoundingClientRect().top - area.getBoundingClientRect().top - 72;
+        first.focus({ preventScroll: true });
+      }
+      return;
+    }
 
     const finalSections = sections.map((s) => {
       if (s.cue) {
@@ -179,14 +234,11 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
 
   const allCollapsed = collapsed.size === sections.length;
 
-  const inputClass =
-    'w-full bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-white focus:border-indigo-500 focus:outline-none';
-
   return (
     <div className="flex flex-col h-full bg-slate-900 relative">
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-slate-700">
-        <button onClick={onCancel} className="text-slate-400 hover:text-white">
+        <button onClick={handleCancel} className="text-slate-400 hover:text-white">
           Cancel
         </button>
         <h1 className="text-lg font-bold">
@@ -200,18 +252,43 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
         </button>
       </div>
 
+      {message && (
+        <p
+          role="alert"
+          className="px-4 py-2.5 text-sm bg-red-950/60 border-b border-red-800 text-red-200"
+        >
+          {message}
+        </p>
+      )}
+
       {/* Form */}
-      <div className="tour-scroll flex-1 overflow-y-auto px-4 py-4 pb-24 space-y-5">
+      <div
+        ref={form}
+        // After a failed save there's room to scroll even the last field above
+        // the keyboard. It stays, so nothing jumps when the last problem is
+        // fixed while typing.
+        className={`tour-scroll flex-1 overflow-y-auto px-4 pt-4 space-y-5 ${
+          triedSaving ? 'pb-[70vh]' : 'pb-24'
+        }`}
+      >
         {/* Song basics */}
         <div data-tour="song-info" className="space-y-5 scroll-mt-4">
           <div>
-            <label className="block text-sm text-slate-400 mb-1">Song name</label>
+            <label htmlFor="song-name" className="block text-sm text-slate-400 mb-1">
+              Song name
+            </label>
             <input
-              className={inputClass}
+              id="song-name"
+              className={showSongName ? invalidClass : inputClass}
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Song title"
+              aria-invalid={showSongName}
+              aria-describedby={showSongName ? 'song-name-error' : undefined}
             />
+            {showSongName && (
+              <FieldError id="song-name-error" text="Give your song a name" />
+            )}
           </div>
 
           <div>
@@ -257,11 +334,17 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
           <div className="space-y-3">
             {displayOrder.map(({ section, originalIdx: idx }) => {
               const isCollapsed = collapsed.has(idx);
+              const badName = triedSaving && problems.sectionNames.includes(idx);
+              const badBars = triedSaving && problems.sectionBars.includes(idx);
+              const nameId = `section-${idx}-name`;
+              const barsId = `section-${idx}-bars`;
 
               return (
                 <div
                   key={idx}
-                  className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden"
+                  className={`bg-slate-800 rounded-xl border overflow-hidden ${
+                    badName || badBars ? 'border-red-500/60' : 'border-slate-700'
+                  }`}
                 >
                   {/* Collapsible header — always visible */}
                   <button
@@ -323,25 +406,43 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
                         className="flex gap-3 mb-3 scroll-mt-28"
                       >
                         <div className="flex-1">
-                          <label className="block text-xs text-slate-500 mb-1">
+                          <label
+                            htmlFor={nameId}
+                            className="block text-xs text-slate-500 mb-1"
+                          >
                             Name
                           </label>
                           <input
-                            className={inputClass}
+                            id={nameId}
+                            className={badName ? invalidClass : inputClass}
+                            aria-invalid={badName}
+                            aria-describedby={badName ? `${nameId}-error` : undefined}
                             value={section.name}
                             onChange={(e) =>
                               updateSection(idx, { name: e.target.value })
                             }
                             placeholder="e.g. Verse 1"
                           />
+                          {badName && (
+                            <FieldError
+                              id={`${nameId}-error`}
+                              text="Give this section a name"
+                            />
+                          )}
                         </div>
                         <div className="w-20">
-                          <label className="block text-xs text-slate-500 mb-1">
+                          <label
+                            htmlFor={barsId}
+                            className="block text-xs text-slate-500 mb-1"
+                          >
                             Bars
                           </label>
                           <input
+                            id={barsId}
                             type="number"
-                            className={inputClass}
+                            className={badBars ? invalidClass : inputClass}
+                            aria-invalid={badBars}
+                            aria-describedby={badBars ? `${barsId}-error` : undefined}
                             value={section.bars}
                             min={1}
                             max={99}
@@ -351,6 +452,9 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
                               })
                             }
                           />
+                          {badBars && (
+                            <FieldError id={`${barsId}-error`} text="At least 1" />
+                          )}
                         </div>
                       </div>
 

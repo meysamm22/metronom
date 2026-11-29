@@ -46,6 +46,7 @@ npm run test:watch  # re-run on save
 - `src/store.test.ts`: offline saving, the upload queue, sync with a fake Supabase, and song order across devices (including before the order migration).
 - `src/session.test.ts`: logging out with the real Supabase client (online, offline, bad Wi-Fi, server error, expired login), including reopening the app.
 - `src/onboarding.test.ts`, `src/tour.test.ts`, `src/welcomeArt.test.ts`: who sees the welcome pages and tour, every tour step still points at something on screen, and the welcome drawings.
+- `src/songForm.test.ts`: what stops a song from being saved and the message shown, and when Cancel asks first.
 - `src/report.test.ts`, `src/sentry.test.ts`, `src/cueAudio.test.ts`: error reporting, what data leaves the phone, cue loading on iOS.
 
 ## Welcome pages and tour
