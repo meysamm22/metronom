@@ -4,6 +4,8 @@ import {
   discardWarning,
   findProblems,
   problemMessage,
+  retimeCue,
+  withBars,
   type SongDraft,
 } from './songForm';
 import type { Section } from './types';
@@ -101,5 +103,43 @@ describe('asking before Cancel discards a song', () => {
   it('does not ask when every change was undone, such as a cue turned on and off', () => {
     const now = { ...empty, sections: [{ ...section(''), cue: undefined }] };
     expect(discardWarning(empty, now, true)).toBeNull();
+  });
+});
+
+describe('changing a section', () => {
+  const cued = (bars: number, cueBar: number): Section => ({
+    name: 'Verse',
+    bars,
+    cue: { bar: cueBar, words: ['chorus', '2', '3', '4'] },
+  });
+
+  it('a cue on the last bar stays on the last bar', () => {
+    expect(withBars(cued(8, 8), 12).cue?.bar).toBe(12);
+    expect(withBars(cued(8, 8), 4).cue?.bar).toBe(4);
+  });
+
+  it('any other cue keeps its bar, but never past the end', () => {
+    expect(withBars(cued(8, 3), 12).cue?.bar).toBe(3);
+    expect(withBars(cued(8, 6), 4).cue?.bar).toBe(4);
+  });
+
+  it('length stays between 1 and 99', () => {
+    expect(withBars(section('A'), 0).bars).toBe(1);
+    expect(withBars(section('A'), NaN).bars).toBe(1);
+    expect(withBars(section('A'), 250).bars).toBe(99);
+  });
+
+  it('a new time signature gives new counts but keeps what the cue announces', () => {
+    expect(retimeCue(cued(8, 8), '3/4').cue?.words).toEqual(['chorus', '2', '3']);
+    expect(retimeCue(cued(8, 8), '7/8').cue?.words).toEqual(['chorus', '-', '2', '-', '3', '-', '-']);
+    expect(retimeCue(section('A'), '3/4')).toEqual(section('A'));
+  });
+
+  it('Cancel asks after a section gets its own tempo or meter', () => {
+    const before: SongDraft = { name: 'S', bpm: 120, timeSignature: '4/4', sections: [section('A')] };
+    for (const own of [{ bpm: 90 }, { timeSignature: '3/4' as const }]) {
+      const now = { ...before, sections: [{ ...section('A'), ...own }] };
+      expect(discardWarning(before, now, false)).not.toBeNull();
+    }
   });
 });

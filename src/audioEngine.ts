@@ -3,6 +3,7 @@ import { KeepAwake } from '@capacitor-community/keep-awake';
 import type { Song, BeatInfo } from './types';
 import { getBeatsPerBar, getAccentBeats, SILENT_CUE } from './types';
 import { preloadAllCueBuffers, getCueBuffer } from './cueAudio';
+import { playPlan, type PlayStep } from './playback';
 import { reportError, reportWarning, toError } from './report';
 
 /**
@@ -73,10 +74,17 @@ function allowSleep(): void {
   });
 }
 
-/** Cue words in the song whose recording failed to load. */
-function missingCueWords(song: Song): string[] {
-  const words = new Set(song.sections.flatMap((s) => s.cue?.words ?? []));
+/** Cue words that will play but whose recording failed to load. */
+function missingCueWords(plan: PlayStep[]): string[] {
+  const words = new Set(plan.flatMap((step) => step.section.cue?.words ?? []));
   return [...words].filter((w) => w !== SILENT_CUE && !getCueBuffer(w));
+}
+
+export interface StartOptions {
+  /** Index of the section to start at. */
+  from?: number;
+  /** Play one bar of count-in first (used when starting mid-song). */
+  countIn?: boolean;
 }
 
 export type BeatCallback = (info: BeatInfo) => void;
@@ -92,7 +100,9 @@ export type InterruptedCallback = () => void;
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private nextBeatTime = 0;
-  private sectionIdx = 0;
+  /** What this run plays, and where it is in it. */
+  private plan: PlayStep[] = [];
+  private stepIdx = 0;
   private barInSection = 0;
   private beatInBar = 0;
   private timerID: number | null = null;
@@ -131,15 +141,22 @@ export class AudioEngine {
     this.onInterrupted = onInterrupted ?? null;
   }
 
+  /** The section playing now, or null. */
+  private get step(): PlayStep | null {
+    return this.plan[this.stepIdx] ?? null;
+  }
+
   /**
-   * Starts the song. Resolves with the song's cue words whose recording could
-   * not be loaded (the click still plays; those cues are silent). Throws if
-   * the audio system can't be started.
+   * Starts the song, from its first section unless `from` says otherwise.
+   * Resolves with the cue words whose recording could not be loaded (the
+   * click still plays; those cues are silent). Throws if the audio system
+   * can't be started.
    */
-  async start(song: Song): Promise<string[]> {
+  async start(song: Song, options: StartOptions = {}): Promise<string[]> {
     this.stop();
     const run = this.runId;
     this.song = song;
+    const plan = playPlan(song, options.from, options.countIn);
 
     requestPlaybackAudioSession();
     // Never let the screen sleep mid-song: on iOS a locked screen suspends JS
@@ -165,14 +182,15 @@ export class AudioEngine {
 
     // Each failed load is already reported by cueAudio (and retried on the
     // next start); here the player just needs to know which cues are silent.
-    const missing = missingCueWords(song);
+    const missing = missingCueWords(plan);
 
     this.lateCount = 0;
     this.maxLateMs = 0;
     this.lastClock = -1;
     this.frozenTicks = 0;
     this.ctx.addEventListener('statechange', this.handleStateChange);
-    this.sectionIdx = 0;
+    this.plan = plan;
+    this.stepIdx = 0;
     this.barInSection = 0;
     this.beatInBar = 0;
     this._isPlaying = true;
@@ -207,12 +225,12 @@ export class AudioEngine {
    * click come back later, out of time with the band.
    */
   private interrupt(reason: string) {
-    const song = this.song;
+    const step = this.step;
     this.stop();
     reportWarning('Audio interrupted while playing', 'audio.interrupted', {
       reason,
-      bpm: song?.bpm,
-      timeSignature: song?.timeSignature,
+      bpm: step ? Math.round(step.bpm) : undefined,
+      timeSignature: step?.timeSignature,
       platform: Capacitor.getPlatform(),
     });
     this.onInterrupted?.();
@@ -231,12 +249,14 @@ export class AudioEngine {
    * rare (JS would have to stall >75 ms), so any occurrence is worth knowing.
    */
   private reportLateClicks() {
-    if (this.lateCount > 0 && this.song) {
+    // At the end of the song it has already moved past the last section.
+    const step = this.step ?? this.plan[this.plan.length - 1];
+    if (this.lateCount > 0 && step) {
       reportWarning('Clicks played late', 'audio.late', {
         count: this.lateCount,
         maxLateMs: Math.round(this.maxLateMs),
-        bpm: this.song.bpm,
-        timeSignature: this.song.timeSignature,
+        bpm: Math.round(step.bpm),
+        timeSignature: step.timeSignature,
         platform: Capacitor.getPlatform(),
       });
     }
@@ -276,11 +296,11 @@ export class AudioEngine {
   }
 
   private scheduleBeat(time: number) {
-    if (!this.ctx || !this.song) return;
-    const section = this.song.sections[this.sectionIdx];
-    if (!section) return;
+    const step = this.step;
+    if (!this.ctx || !step) return;
+    const { section } = step;
 
-    const ts = this.song.timeSignature;
+    const ts = step.timeSignature;
     const accents = getAccentBeats(ts);
     const isAccent = accents.includes(this.beatInBar);
     const beatsPerBar = getBeatsPerBar(ts);
@@ -307,7 +327,10 @@ export class AudioEngine {
     }
 
     const beatInfo: BeatInfo = {
-      sectionIndex: this.sectionIdx,
+      sectionIndex: step.index,
+      countIn: step.countIn,
+      bpm: step.bpm,
+      timeSignature: ts,
       sectionName: section.name,
       bar: this.barInSection + 1,
       totalBars: section.bars,
@@ -351,9 +374,13 @@ export class AudioEngine {
   }
 
   private advanceBeat() {
-    if (!this.song) return;
-    const beatsPerBar = getBeatsPerBar(this.song.timeSignature);
-    const section = this.song.sections[this.sectionIdx];
+    const step = this.step;
+    if (!step) return;
+    const beatsPerBar = getBeatsPerBar(step.timeSignature);
+    const section = step.section;
+    // The beat just played lasts as long as its own section's beats, even
+    // when it is the last one before a tempo change.
+    const secondsPerBeat = 60.0 / step.bpm;
 
     this.beatInBar++;
     if (this.beatInBar >= beatsPerBar) {
@@ -361,8 +388,8 @@ export class AudioEngine {
       this.barInSection++;
       if (this.barInSection >= section.bars) {
         this.barInSection = 0;
-        this.sectionIdx++;
-        if (this.sectionIdx >= this.song.sections.length) {
+        this.stepIdx++;
+        if (this.stepIdx >= this.plan.length) {
           this._isPlaying = false;
           if (this.timerID !== null) {
             window.clearInterval(this.timerID);
@@ -379,7 +406,6 @@ export class AudioEngine {
       }
     }
 
-    const secondsPerBeat = 60.0 / this.song.bpm;
     this.nextBeatTime += secondsPerBeat;
   }
 }

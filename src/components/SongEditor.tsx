@@ -8,9 +8,17 @@ import {
   SILENT_CUE,
 } from '../types';
 import { SECTION_NAMES, CUE_WORDS } from '../cueAudio';
-import { discardWarning, findProblems, problemMessage } from '../songForm';
+import {
+  discardWarning,
+  findProblems,
+  problemMessage,
+  retimeCue,
+  withBars,
+} from '../songForm';
+import { hasOwnTiming, sectionBpm, sectionMeter, timingLabel } from '../playback';
 import BpmControl from './BpmControl';
 import TimeSignaturePicker from './TimeSignaturePicker';
+import SectionTiming, { type TimingChange } from './SectionTiming';
 
 interface Props {
   song?: Song;
@@ -19,9 +27,12 @@ interface Props {
 }
 
 const FIELD =
-  'w-full bg-slate-800 border rounded-lg px-3 py-2 text-white focus:outline-none';
-const inputClass = `${FIELD} border-slate-600 focus:border-indigo-500`;
-const invalidClass = `${FIELD} border-red-500 focus:border-red-400`;
+  'bg-slate-800 border rounded-lg px-3 py-2 text-white focus:outline-none';
+const inputClass = `w-full ${FIELD} border-slate-600 focus:border-indigo-500`;
+const invalidClass = `w-full ${FIELD} border-red-500 focus:border-red-400`;
+/** For a field with its own width. */
+const fieldClass = (invalid: boolean) =>
+  `${FIELD} ${invalid ? 'border-red-500 focus:border-red-400' : 'border-slate-600 focus:border-indigo-500'}`;
 
 function FieldError({ id, text }: { id: string; text: string }) {
   return (
@@ -34,6 +45,12 @@ function FieldError({ id, text }: { id: string; text: string }) {
 function emptySection(): Section {
   return { name: '', bars: 4 };
 }
+
+/** Offered while a section has no name. */
+const NAME_IDEAS = ['Intro', 'Verse', 'Pre-chorus', 'Chorus', 'Bridge', 'Solo', 'Outro'];
+
+const smallButton =
+  'w-9 h-9 rounded-lg bg-slate-700 text-slate-200 active:bg-slate-600 disabled:opacity-30 text-lg flex items-center justify-center';
 
 export default function SongEditor({ song, onSave, onCancel }: Props) {
   const [name, setName] = useState(song?.name ?? '');
@@ -76,26 +93,36 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
     setCollapsed(new Set());
   };
 
+  const setBars = (idx: number, bars: number) => {
+    setSections((prev) => prev.map((s, i) => (i === idx ? withBars(s, bars) : s)));
+  };
+
   const updateSection = (idx: number, patch: Partial<Section>) => {
     setSections((prev) =>
       prev.map((s, i) => (i === idx ? { ...s, ...patch } : s))
     );
   };
 
-  // Cue words are per beat, so a new meter needs new counts. Keep each
-  // section's chosen voice word; rebuild the counts for the new bar length.
+  const songTiming = { bpm, timeSignature: ts };
+  const meterOf = (s: Section) => sectionMeter(songTiming, s);
+
+  // Sections that follow the song's time signature get new cue counts.
   const changeTimeSignature = (next: TimeSignature) => {
     if (next === ts) return;
     setTs(next);
+    setSections((prev) => prev.map((s) => (s.timeSignature ? s : retimeCue(s, next))));
+  };
+
+  const changeTiming = (idx: number, change: TimingChange) => {
+    const s = sections[idx];
+    const next: Section = { ...s };
+    if (change.timeSignature === null) delete next.timeSignature;
+    else if (change.timeSignature) next.timeSignature = change.timeSignature;
+    if (change.bpm === null) delete next.bpm;
+    else if (change.bpm) next.bpm = change.bpm;
+    const meterChanged = meterOf(next) !== meterOf(s);
     setSections((prev) =>
-      prev.map((s) => {
-        if (!s.cue) return s;
-        const voice =
-          s.cue.words[0] && s.cue.words[0] !== SILENT_CUE
-            ? s.cue.words[0]
-            : 'verse';
-        return { ...s, cue: { ...s.cue, words: defaultCueWords(next, voice) } };
-      })
+      prev.map((x, i) => (i === idx ? (meterChanged ? retimeCue(next, meterOf(next)) : next) : x))
     );
   };
 
@@ -107,7 +134,7 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
       updateSection(idx, {
         cue: {
           bar: s.bars,
-          words: defaultCueWords(ts),
+          words: defaultCueWords(meterOf(s)),
         },
       });
     }
@@ -130,7 +157,7 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
   const addCueBeat = (sectionIdx: number) => {
     const s = sections[sectionIdx];
     if (!s.cue) return;
-    if (s.cue.words.length >= getBeatsPerBar(ts)) return;
+    if (s.cue.words.length >= getBeatsPerBar(meterOf(s))) return;
     const next = s.cue.words.length + 1;
     const words = [...s.cue.words, next <= 6 ? String(next) : SILENT_CUE];
     updateCue(sectionIdx, { words });
@@ -145,6 +172,12 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
 
   const addSection = () => {
     setSections([...sections, emptySection()]);
+  };
+
+  /** A copy right after it: a second verse is often just like the first. */
+  const duplicateSection = (idx: number) => {
+    setSections((prev) => [...prev.slice(0, idx + 1), structuredClone(prev[idx]), ...prev.slice(idx + 1)]);
+    setCollapsed((prev) => new Set([...prev].map((v) => (v > idx ? v + 1 : v))));
   };
 
   const removeSection = (idx: number) => {
@@ -292,7 +325,7 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
           </div>
 
           <div>
-            <label className="block text-sm text-slate-400 mb-1">Tempo</label>
+            <label className="block text-sm text-slate-400 mb-1">Song tempo</label>
             <BpmControl
               value={bpm}
               onChange={setBpm}
@@ -364,6 +397,11 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
                     <span className="font-medium text-sm truncate flex-1">
                       {section.name || 'Untitled'}
                     </span>
+                    {hasOwnTiming(section) && (
+                      <span className="px-1.5 py-px rounded bg-amber-500/15 text-amber-300 text-[11px] font-semibold tabular-nums">
+                        {timingLabel(sectionBpm(songTiming, section), meterOf(section))}
+                      </span>
+                    )}
                     <span className="text-slate-500 text-xs">
                       {section.bars}b
                     </span>
@@ -375,37 +413,12 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
                   {/* Expandable body */}
                   {!isCollapsed && (
                     <div className="px-4 pb-4 pt-1 border-t border-slate-700/50">
-                      {/* Actions row */}
-                      <div className="flex gap-1 justify-end mb-3">
-                        <button
-                          onClick={() => moveSection(idx, -1)}
-                          disabled={idx === 0}
-                          className="text-slate-500 hover:text-white disabled:opacity-30 text-sm px-2 py-1"
-                        >
-                          ↑
-                        </button>
-                        <button
-                          onClick={() => moveSection(idx, 1)}
-                          disabled={idx === sections.length - 1}
-                          className="text-slate-500 hover:text-white disabled:opacity-30 text-sm px-2 py-1"
-                        >
-                          ↓
-                        </button>
-                        <button
-                          onClick={() => removeSection(idx)}
-                          disabled={sections.length <= 1}
-                          className="text-red-400 hover:text-red-300 disabled:opacity-30 text-sm px-2 py-1"
-                        >
-                          ✕ Remove
-                        </button>
-                      </div>
-
-                      {/* Section fields */}
+                      {/* Name and length */}
                       <div
                         data-tour={idx === 0 ? 'section' : undefined}
-                        className="flex gap-3 mb-3 scroll-mt-28"
+                        className="space-y-3 mb-1 pt-2 scroll-mt-28"
                       >
-                        <div className="flex-1">
+                        <div>
                           <label
                             htmlFor={nameId}
                             className="block text-xs text-slate-500 mb-1"
@@ -429,37 +442,68 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
                               text="Give this section a name"
                             />
                           )}
+                          {!section.name.trim() && (
+                            <div className="flex flex-wrap gap-1.5 mt-2">
+                              {NAME_IDEAS.map((idea) => (
+                                <button
+                                  key={idea}
+                                  onClick={() => updateSection(idx, { name: idea })}
+                                  className="px-2.5 py-1 rounded-full bg-slate-700/70 text-slate-300 text-xs active:bg-indigo-600 active:text-white"
+                                >
+                                  {idea}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                        <div className="w-20">
-                          <label
-                            htmlFor={barsId}
-                            className="block text-xs text-slate-500 mb-1"
-                          >
+                        <div className="flex items-center gap-3">
+                          <label htmlFor={barsId} className="text-xs text-slate-500 w-10">
                             Bars
                           </label>
+                          <button
+                            onClick={() => setBars(idx, section.bars - 1)}
+                            disabled={section.bars <= 1}
+                            className={smallButton}
+                            aria-label="One bar less"
+                          >
+                            −
+                          </button>
                           <input
                             id={barsId}
                             type="number"
-                            className={badBars ? invalidClass : inputClass}
+                            inputMode="numeric"
+                            className={`${fieldClass(badBars)} w-16 text-center tabular-nums`}
                             aria-invalid={badBars}
                             aria-describedby={badBars ? `${barsId}-error` : undefined}
                             value={section.bars}
                             min={1}
                             max={99}
-                            onChange={(e) =>
-                              updateSection(idx, {
-                                bars: Math.max(1, Number(e.target.value) || 1),
-                              })
-                            }
+                            onChange={(e) => setBars(idx, Number(e.target.value))}
                           />
+                          <button
+                            onClick={() => setBars(idx, section.bars + 1)}
+                            disabled={section.bars >= 99}
+                            className={smallButton}
+                            aria-label="One bar more"
+                          >
+                            +
+                          </button>
                           {badBars && (
                             <FieldError id={`${barsId}-error`} text="At least 1" />
                           )}
                         </div>
                       </div>
 
+                      <SectionTiming
+                        id={`section-${idx}-timing`}
+                        section={section}
+                        songBpm={bpm}
+                        songTimeSignature={ts}
+                        onChange={(change) => changeTiming(idx, change)}
+                      />
+
                       {/* Cue toggle */}
-                      <div>
+                      <div className="mt-3">
                         <button
                           data-tour={idx === 0 ? 'add-cue' : undefined}
                           onClick={() => toggleCue(idx)}
@@ -485,7 +529,7 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
                             </label>
                             <input
                               type="number"
-                              className={`${inputClass} w-20`}
+                              className={`${fieldClass(false)} w-20 text-center tabular-nums`}
                               value={section.cue.bar}
                               min={1}
                               max={section.bars}
@@ -527,7 +571,7 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
                             <div>
                               <span className="block text-[10px] text-amber-500/70 mb-0.5 text-center">Voice</span>
                               <select
-                                className={`${inputClass} w-28 text-center text-sm border-amber-600/40`}
+                                className={`${FIELD} border-amber-600/40 focus:border-indigo-500 w-28 text-center text-sm`}
                                 value={section.cue!.words[0] ?? 'verse'}
                                 onChange={(e) =>
                                   updateCueWord(idx, 0, e.target.value)
@@ -544,7 +588,7 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
                               <div key={bi}>
                                 <span className="block text-[10px] text-slate-600 mb-0.5 text-center">Beat {bi + 2}</span>
                                 <select
-                                  className={`${inputClass} w-16 text-center text-sm`}
+                                  className={`${fieldClass(false)} w-16 text-center text-sm`}
                                   value={word}
                                   onChange={(e) =>
                                     updateCueWord(idx, bi + 1, e.target.value)
@@ -562,6 +606,39 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
                           </div>
                         </div>
                       )}
+
+                      {/* Arrange */}
+                      <div className="flex items-center gap-1 mt-4 pt-3 border-t border-slate-700/50">
+                        <button
+                          onClick={() => moveSection(idx, -1)}
+                          disabled={idx === 0}
+                          className="text-slate-400 active:text-white disabled:opacity-30 text-sm px-2.5 py-1.5"
+                          aria-label="Move up"
+                        >
+                          ↑
+                        </button>
+                        <button
+                          onClick={() => moveSection(idx, 1)}
+                          disabled={idx === sections.length - 1}
+                          className="text-slate-400 active:text-white disabled:opacity-30 text-sm px-2.5 py-1.5"
+                          aria-label="Move down"
+                        >
+                          ↓
+                        </button>
+                        <button
+                          onClick={() => duplicateSection(idx)}
+                          className="text-slate-300 active:text-white text-sm px-2.5 py-1.5"
+                        >
+                          Duplicate
+                        </button>
+                        <button
+                          onClick={() => removeSection(idx)}
+                          disabled={sections.length <= 1}
+                          className="ml-auto text-red-400 active:text-red-300 disabled:opacity-30 text-sm px-2.5 py-1.5"
+                        >
+                          Remove
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

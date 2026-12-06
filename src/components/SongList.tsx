@@ -20,6 +20,7 @@ import {
 } from '@dnd-kit/modifiers';
 import { CSS } from '@dnd-kit/utilities';
 import type { Song } from '../types';
+import { songMeterLabel, songTempoLabel } from '../playback';
 import { SegnoMark, Wordmark, TAGLINE } from './Brand';
 
 // Inline SVG so icons render at exactly the same size on iOS and Android
@@ -131,7 +132,7 @@ function SongRow({ song, onSelect, onEdit, onDelete }: RowProps) {
       >
         <div className="font-semibold truncate">{song.name}</div>
         <div className="text-sm text-slate-500 mt-0.5">
-          {song.bpm} BPM · {song.timeSignature} · {song.sections.length}{' '}
+          {songTempoLabel(song)} · {songMeterLabel(song)} · {song.sections.length}{' '}
           sections · {song.sections.reduce((a, s) => a + s.bars, 0)} bars
         </div>
       </button>

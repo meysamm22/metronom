@@ -1,8 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AudioEngine } from '../audioEngine';
-import type { BeatInfo, Song } from '../types';
-import { getBeatsPerBar, getAccentBeats } from '../types';
+import type { BeatInfo, Section, Song } from '../types';
+import { getAccentBeats, getBeatsPerBar, type TimeSignature } from '../types';
 import { reportError } from '../report';
+import {
+  formatDuration,
+  hasOwnTiming,
+  sectionBpm,
+  sectionMeter,
+  songSeconds,
+  timingLabel,
+} from '../playback';
+import { countInPreferred, setCountInPreferred } from '../preferences';
 
 interface Notice {
   kind: 'error' | 'warning';
@@ -14,12 +23,19 @@ interface Props {
   onBack: () => void;
 }
 
+/**
+ * Two parts: a "stage" at the top that can be read from a few metres away
+ * (where you are, the beat, what's next) and the song's sections below.
+ * Tap a section to start from it; while playing, tap one to jump to it.
+ */
 export default function Player({ song, onBack }: Props) {
   const engineRef = useRef<AudioEngine | null>(null);
   const [playing, setPlaying] = useState(false);
-  const [beatInfo, setBeatInfo] = useState<BeatInfo | null>(null);
+  const [beat, setBeat] = useState<BeatInfo | null>(null);
   const [finished, setFinished] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [startFrom, setStartFrom] = useState(0);
+  const [countIn, setCountIn] = useState(countInPreferred);
   /** Bumped by every Play/Stop tap, so a slow failed start can't stop a newer one. */
   const attemptRef = useRef(0);
   const beatKeyRef = useRef(0);
@@ -32,7 +48,7 @@ export default function Player({ song, onBack }: Props) {
   }, []);
 
   const handleBeat = useCallback((info: BeatInfo) => {
-    setBeatInfo(info);
+    setBeat(info);
     beatKeyRef.current++;
     setBeatKey(beatKeyRef.current);
   }, []);
@@ -40,12 +56,12 @@ export default function Player({ song, onBack }: Props) {
   const handleFinish = useCallback(() => {
     setPlaying(false);
     setFinished(true);
-    setBeatInfo(null);
+    setBeat(null);
   }, []);
 
   const handleInterrupted = useCallback(() => {
     setPlaying(false);
-    setBeatInfo(null);
+    setBeat(null);
     setNotice({
       kind: 'error',
       text: 'The audio was interrupted (for example by a phone call), so the click stopped. Tap Play to start the song again.',
@@ -56,176 +72,111 @@ export default function Player({ song, onBack }: Props) {
     engineRef.current?.setCallbacks(handleBeat, handleFinish, handleInterrupted);
   }, [handleBeat, handleFinish, handleInterrupted]);
 
-  const togglePlay = async () => {
+  const stop = () => {
+    attemptRef.current++;
+    engineRef.current?.stop();
+    setPlaying(false);
+    setBeat(null);
+  };
+
+  const play = async (from: number) => {
     const engine = engineRef.current;
     if (!engine) return;
     const attempt = ++attemptRef.current;
-
-    if (playing) {
-      engine.stop();
-      setPlaying(false);
-      setBeatInfo(null);
-    } else {
-      setFinished(false);
-      setNotice(null);
-      setPlaying(true);
-      try {
-        const missing = await engine.start(song);
-        if (missing.length) {
-          setNotice({
-            kind: 'warning',
-            text: `Couldn't load the ${missing.join(', ')} cue${
-              missing.length > 1 ? 's' : ''
-            }. The click still plays.`,
-          });
-        }
-      } catch (e) {
-        reportError(e, 'player.start', {
-          bpm: song.bpm,
-          timeSignature: song.timeSignature,
-        });
-        if (attempt !== attemptRef.current) return;
-        // Without this the button would say "Stop" while nothing plays.
-        engine.stop();
-        setPlaying(false);
-        setBeatInfo(null);
+    setFinished(false);
+    setNotice(null);
+    setBeat(null);
+    setPlaying(true);
+    try {
+      const missing = await engine.start(song, { from, countIn: from > 0 && countIn });
+      if (missing.length && attempt === attemptRef.current) {
         setNotice({
-          kind: 'error',
-          text: "Couldn't start the audio. Tap Play to try again. If it keeps happening, close and reopen the app.",
+          kind: 'warning',
+          text: `Couldn't load the ${missing.join(', ')} cue${
+            missing.length > 1 ? 's' : ''
+          }. The click still plays.`,
         });
       }
+    } catch (e) {
+      reportError(e, 'player.start', {
+        bpm: song.bpm,
+        timeSignature: song.timeSignature,
+        from,
+      });
+      if (attempt !== attemptRef.current) return;
+      // Without this the button would say "Stop" while nothing plays.
+      engine.stop();
+      setPlaying(false);
+      setBeat(null);
+      setNotice({
+        kind: 'error',
+        text: "Couldn't start the audio. Tap Play to try again. If it keeps happening, close and reopen the app.",
+      });
     }
   };
 
-  const beatsPerBar = getBeatsPerBar(song.timeSignature);
-  const accents = getAccentBeats(song.timeSignature);
-  // 7+ dots don't fit a phone width at full size; 10+ need smaller still.
-  const dotSize =
-    beatsPerBar > 9 ? 'w-6 h-6 text-[10px]' : beatsPerBar > 6 ? 'w-7 h-7 text-xs' : 'w-10 h-10 text-sm';
-  const dotGap = beatsPerBar > 9 ? 'gap-1' : beatsPerBar > 6 ? 'gap-1.5' : 'gap-3';
-  const groupGap = beatsPerBar > 6 ? 'ml-1.5' : 'ml-3';
+  const chooseSection = (index: number) => {
+    setStartFrom(index);
+    setFinished(false);
+    // While playing, jump there straight away.
+    if (playing) void play(index);
+  };
+
+  const toggleCountIn = (on: boolean) => {
+    setCountIn(on);
+    setCountInPreferred(on);
+  };
+
+  const current = beat?.sectionIndex ?? null;
+  const start = song.sections[startFrom] ?? song.sections[0];
 
   return (
     <div className="flex flex-col h-full bg-slate-900">
       {/* Header */}
-      <div className="flex items-center px-4 py-3 border-b border-slate-700">
+      <div className="flex items-center px-4 py-3 border-b border-slate-800">
         <button
           onClick={() => {
-            engineRef.current?.stop();
+            stop();
             onBack();
           }}
-          className="text-slate-400 hover:text-white mr-3 text-2xl leading-none"
+          className="text-slate-400 hover:text-white mr-3 text-2xl leading-none p-1 -ml-1"
+          aria-label="Back to songs"
         >
           ←
         </button>
         <div className="flex-1 min-w-0">
           <h1 className="text-lg font-bold truncate">{song.name}</h1>
-          <p className="text-sm text-slate-400">
-            {song.bpm} BPM · {song.timeSignature} · {song.sections.length} sections
+          <p className="text-sm text-slate-400 truncate">
+            {timingLabel(song.bpm, song.timeSignature)} · {song.sections.length} sections ·{' '}
+            {formatDuration(songSeconds(song))}
           </p>
         </div>
       </div>
 
-      {/* Section overview */}
-      <div className="px-4 py-3 border-b border-slate-800 overflow-x-auto">
-        <div className="flex gap-2">
-          {song.sections.map((section, i) => {
-            const isActive = beatInfo?.sectionIndex === i;
-            const isPast = beatInfo ? beatInfo.sectionIndex > i : false;
-            return (
-              <div
-                key={i}
-                className={`flex-shrink-0 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                  isActive
-                    ? 'bg-indigo-600 text-white'
-                    : isPast
-                      ? 'bg-slate-700 text-slate-400'
-                      : 'bg-slate-800 text-slate-500'
-                }`}
-              >
-                {section.name}
-                <span className="ml-1 opacity-60">{section.bars}b</span>
-              </div>
-            );
-          })}
-        </div>
-      </div>
+      <Stage
+        song={song}
+        beat={beat}
+        beatKey={beatKey}
+        playing={playing}
+        finished={finished}
+        startFrom={startFrom}
+        countIn={countIn}
+        onCountIn={toggleCountIn}
+        onFromTop={() => setStartFrom(0)}
+      />
 
-      {/* Main display */}
-      <div className="flex-1 flex flex-col items-center justify-center px-4">
-        {finished ? (
-          <div className="text-center">
-            <div className="text-6xl mb-4">✓</div>
-            <p className="text-xl text-slate-400">Song finished</p>
-          </div>
-        ) : beatInfo ? (
-          <>
-            {/* Section name */}
-            <div className="text-slate-400 text-sm font-medium mb-1">
-              {beatInfo.sectionName}
-            </div>
-
-            {/* Bar counter */}
-            <div className="text-slate-300 text-lg mb-6">
-              Bar {beatInfo.bar} / {beatInfo.totalBars}
-            </div>
-
-            {/* Beat dots */}
-            <div
-              className={`flex mb-8 ${dotGap}`}
-              key={`dots-${beatInfo.sectionIndex}-${beatInfo.bar}`}
-            >
-              {Array.from({ length: beatsPerBar }).map((_, i) => {
-                const isCurrentBeat = beatInfo.beat === i + 1;
-                const isCueBeat = !!beatInfo.cueWord && isCurrentBeat;
-                return (
-                  <div
-                    key={i}
-                    className={`${dotSize} ${
-                      // Extra space before each group start shows 2+2+3 etc.
-                      i > 0 && accents.includes(i) && accents.length > 1 ? groupGap : ''
-                    } rounded-full flex items-center justify-center font-bold transition-all duration-75 ${
-                      isCurrentBeat
-                        ? isCueBeat
-                          ? 'bg-amber-500 text-black scale-125'
-                          : 'bg-green-500 text-black scale-125'
-                        : i + 1 < beatInfo.beat
-                          ? 'bg-slate-600 text-slate-300'
-                          : 'bg-slate-800 text-slate-500'
-                    }`}
-                    style={isCurrentBeat ? { animation: 'none' } : undefined}
-                  >
-                    {i + 1}
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Cue display */}
-            <div className="h-16 flex items-center justify-center">
-              {beatInfo.cueWord && (
-                <div
-                  key={beatKey}
-                  className="beat-pulse text-4xl font-black text-amber-400 tracking-wider uppercase"
-                >
-                  {beatInfo.cueWord}
-                </div>
-              )}
-            </div>
-          </>
-        ) : (
-          <div className="text-center">
-            <div className="font-display text-8xl font-semibold tabular-nums text-slate-500 mb-2">
-              {song.bpm}
-            </div>
-            <div className="text-slate-500 text-lg">BPM</div>
-            <p className="text-slate-600 text-sm mt-4">Tap play to start</p>
-          </div>
-        )}
-      </div>
+      <SectionList
+        song={song}
+        current={current}
+        countingIn={!!beat?.countIn}
+        bar={beat?.bar ?? 0}
+        startFrom={startFrom}
+        playing={playing}
+        onChoose={chooseSection}
+      />
 
       {/* Play button */}
-      <div className="px-4 pb-8 pt-4">
+      <div className="px-4 pb-6 pt-3 short:pb-3 short:pt-2 border-t border-slate-800">
         {notice && (
           <div
             role={notice.kind === 'error' ? 'alert' : 'status'}
@@ -239,16 +190,315 @@ export default function Player({ song, onBack }: Props) {
           </div>
         )}
         <button
-          onClick={togglePlay}
-          className={`w-full py-5 rounded-2xl text-xl font-bold transition-colors ${
+          onClick={() => (playing ? stop() : void play(startFrom))}
+          className={`w-full py-5 short:py-3.5 rounded-2xl text-xl font-bold transition-colors truncate px-4 ${
             playing
               ? 'bg-red-600 hover:bg-red-700 active:bg-red-800 text-white'
               : 'bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white'
           }`}
         >
-          {playing ? '■  Stop' : '▶  Play'}
+          {playing ? '■  Stop' : startFrom > 0 ? `▶  Play from ${start.name}` : '▶  Play'}
         </button>
       </div>
+    </div>
+  );
+}
+
+interface StageProps {
+  song: Song;
+  beat: BeatInfo | null;
+  beatKey: number;
+  playing: boolean;
+  finished: boolean;
+  startFrom: number;
+  countIn: boolean;
+  onCountIn: (on: boolean) => void;
+  onFromTop: () => void;
+}
+
+/** The part to watch while playing: big, and the same layout in every state. */
+function Stage(props: StageProps) {
+  const { song, beat, beatKey, playing, finished, startFrom } = props;
+  const start = song.sections[startFrom] ?? song.sections[0];
+  const section: Section = beat ? song.sections[beat.sectionIndex] : start;
+  const ts: TimeSignature = beat?.timeSignature ?? sectionMeter(song, section);
+  const bpm = beat?.bpm ?? sectionBpm(song, section);
+
+  let label = 'Ready';
+  let labelColor = 'text-slate-400';
+  if (beat?.countIn) {
+    label = 'Count-in';
+    labelColor = 'text-amber-400';
+  } else if (beat) {
+    label = 'Now playing';
+    labelColor = 'text-indigo-300';
+  } else if (playing) {
+    label = 'Starting…';
+  } else if (finished) {
+    label = 'Finished';
+    labelColor = 'text-green-400';
+  }
+
+  return (
+    <section
+      aria-label="Now playing"
+      className="px-5 pt-4 pb-4 short:pt-3 short:pb-2 border-b border-slate-800 bg-gradient-to-b from-indigo-950/50 to-slate-900"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <span className={`text-xs font-bold tracking-[0.18em] uppercase ${labelColor}`}>
+          {label}
+        </span>
+        <span className="text-sm font-semibold tabular-nums text-slate-300">
+          {timingLabel(bpm, ts)}
+        </span>
+      </div>
+
+      <h2 className="font-display text-[2.6rem] short:text-[2rem] leading-tight font-semibold text-slate-50 truncate mt-1">
+        {finished && !playing ? 'That’s the song' : section.name}
+      </h2>
+
+      <BeatDots ts={ts} beat={beat} />
+
+      {/* Fixed height, so nothing below moves when a cue appears. */}
+      <div className="h-11 short:h-9 flex items-center mt-3 short:mt-2">
+        {beat?.cueWord ? (
+          <div
+            key={beatKey}
+            className="beat-pulse text-4xl font-black text-amber-400 tracking-wider uppercase leading-none"
+          >
+            {beat.cueWord}
+          </div>
+        ) : beat && !beat.countIn ? (
+          <BarProgress bar={beat.bar} bars={beat.totalBars} />
+        ) : beat?.countIn ? (
+          <p className="text-amber-300/90 text-sm">One bar to count you in</p>
+        ) : (
+          <p className="text-slate-400 text-sm">
+            {finished && !playing
+              ? 'Tap Play to go again, or pick a section below.'
+              : `${start.bars} bars · ${formatDuration(songSeconds(song, startFrom))} to the end`}
+          </p>
+        )}
+      </div>
+
+      <NextLine {...props} section={section} ts={ts} bpm={bpm} />
+    </section>
+  );
+}
+
+function BeatDots({ ts, beat }: { ts: TimeSignature; beat: BeatInfo | null }) {
+  const beats = getBeatsPerBar(ts);
+  const accents = getAccentBeats(ts);
+  // 7+ dots don't fit a phone width at full size; 10+ need smaller still.
+  const size =
+    beats > 9
+      ? 'w-6 h-6 text-[10px]'
+      : beats > 6
+        ? 'w-8 h-8 text-xs'
+        : 'w-11 h-11 short:w-9 short:h-9 text-base';
+  const gap = beats > 9 ? 'gap-1' : beats > 6 ? 'gap-1.5' : 'gap-3';
+  const groupGap = beats > 6 ? 'ml-1.5' : 'ml-3';
+
+  return (
+    <div className={`flex items-center mt-3 short:mt-2 h-12 short:h-10 ${gap}`} aria-hidden>
+      {Array.from({ length: beats }, (_, i) => {
+        const now = beat?.beat === i + 1;
+        const done = beat ? i + 1 < beat.beat : false;
+        return (
+          <div
+            key={i}
+            className={`${size} ${
+              // Extra space before each group start shows 2+2+3 etc.
+              i > 0 && accents.includes(i) && accents.length > 1 ? groupGap : ''
+            } rounded-full flex items-center justify-center font-bold transition-all duration-75 ${
+              now
+                ? beat?.cueWord || beat?.countIn
+                  ? 'bg-amber-500 text-black scale-110'
+                  : 'bg-green-500 text-black scale-110'
+                : done
+                  ? 'bg-slate-600 text-slate-200'
+                  : 'bg-slate-800 text-slate-500'
+            }`}
+          >
+            {i + 1}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function BarProgress({ bar, bars }: { bar: number; bars: number }) {
+  return (
+    <div className="w-full">
+      <div className="flex items-baseline justify-between">
+        <span className="text-2xl short:text-xl font-semibold tabular-nums text-slate-100">
+          Bar {bar}
+          <span className="text-slate-500 text-lg"> / {bars}</span>
+        </span>
+      </div>
+      <div className="h-1.5 rounded-full bg-slate-800 mt-1.5 overflow-hidden">
+        <div
+          className="h-full rounded-full bg-indigo-500 transition-[width] duration-200"
+          style={{ width: `${(bar / bars) * 100}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+/** What comes after the current section, and if the tempo or meter changes. */
+function NextLine(props: StageProps & { section: Section; ts: TimeSignature; bpm: number }) {
+  const { song, beat, playing, finished, startFrom, countIn, onCountIn, onFromTop, ts, bpm } = props;
+
+  // Before playing: the count-in setting, when starting mid-song.
+  if (!beat && !playing) {
+    if (finished || startFrom === 0) return <div className="h-9 short:h-8 mt-2 short:mt-1" />;
+    return (
+      <div className="h-9 short:h-8 mt-2 short:mt-1 flex items-center justify-between gap-3">
+        <label className="flex items-center gap-2.5 text-sm text-slate-300">
+          <input
+            type="checkbox"
+            checked={countIn}
+            onChange={(e) => onCountIn(e.target.checked)}
+            className="w-5 h-5 accent-amber-500"
+          />
+          Count-in bar first
+        </label>
+        <button onClick={onFromTop} className="text-sm text-indigo-300 active:text-indigo-100 py-2">
+          Start from the top
+        </button>
+      </div>
+    );
+  }
+  if (!beat) return <div className="h-9 short:h-8 mt-2 short:mt-1" />;
+
+  if (beat.countIn) {
+    return (
+      <p className="h-9 short:h-8 mt-2 short:mt-1 flex items-center text-sm text-slate-300">
+        Starts after this bar
+      </p>
+    );
+  }
+
+  const next = song.sections[beat.sectionIndex + 1];
+  const barsLeft = beat.totalBars - beat.bar + 1;
+  const when = barsLeft === 1 ? 'after this bar' : `in ${barsLeft} bars`;
+  if (!next) {
+    return (
+      <p className="h-9 short:h-8 mt-2 short:mt-1 flex items-center text-sm text-slate-400">
+        Last section · {barsLeft === 1 ? 'last bar' : `${barsLeft} bars left`}
+      </p>
+    );
+  }
+  const nextTs = sectionMeter(song, next);
+  const nextBpm = sectionBpm(song, next);
+  const changes = nextTs !== ts || Math.round(nextBpm) !== Math.round(bpm);
+  return (
+    <div className="h-9 short:h-8 mt-2 short:mt-1 flex items-center gap-2 text-sm min-w-0">
+      <span className="text-slate-400 flex-shrink-0">Next</span>
+      <span className="font-semibold text-slate-100 truncate">{next.name}</span>
+      <span className="text-slate-400 flex-shrink-0">{when}</span>
+      {changes && (
+        <span className="ml-auto flex-shrink-0 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 text-xs font-semibold tabular-nums">
+          → {timingLabel(nextBpm, nextTs)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+interface ListProps {
+  song: Song;
+  current: number | null;
+  countingIn: boolean;
+  bar: number;
+  startFrom: number;
+  playing: boolean;
+  onChoose: (index: number) => void;
+}
+
+/** The song's sections: tap one to start there, or to jump there while playing. */
+function SectionList({ song, current, countingIn, bar, startFrom, playing, onChoose }: ListProps) {
+  const list = useRef<HTMLOListElement>(null);
+
+  // Keep the playing section in view.
+  useEffect(() => {
+    const area = list.current;
+    const row = current === null ? null : area?.children[current];
+    if (!area || !(row instanceof HTMLElement)) return;
+    const top = row.offsetTop - area.offsetTop;
+    if (top < area.scrollTop || top + row.offsetHeight > area.scrollTop + area.clientHeight) {
+      area.scrollTo({ top: Math.max(0, top - 8), behavior: 'smooth' });
+    }
+  }, [current]);
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      <p className="px-5 pt-3 pb-2 short:pt-2 short:pb-1.5 text-xs text-slate-500">
+        {playing ? 'Tap a section to jump to it' : 'Tap a section to start from it'}
+      </p>
+      <ol ref={list} className="flex-1 min-h-0 overflow-y-auto px-4 pb-3 space-y-2">
+        {song.sections.map((section, i) => {
+          const isCurrent = current === i;
+          const isPast = current !== null && i < current;
+          const isStart = current === null && i === startFrom;
+          const own = hasOwnTiming(section);
+          return (
+            <li key={i}>
+              <button
+                onClick={() => onChoose(i)}
+                aria-current={isCurrent ? 'step' : undefined}
+                aria-pressed={!playing ? isStart : undefined}
+                className={`relative w-full flex items-center gap-3 pl-3 pr-4 py-3 short:py-2 rounded-xl border text-left overflow-hidden transition-colors ${
+                  isCurrent
+                    ? countingIn
+                      ? 'bg-amber-500/10 border-amber-500/60'
+                      : 'bg-indigo-600/25 border-indigo-400'
+                    : isStart
+                      ? 'bg-indigo-600/15 border-indigo-500'
+                      : 'bg-slate-800/60 border-slate-800 active:bg-slate-800'
+                } ${isPast ? 'opacity-45' : ''}`}
+              >
+                <span
+                  className={`w-7 h-7 flex-shrink-0 rounded-full flex items-center justify-center text-xs font-bold tabular-nums ${
+                    isCurrent || isStart ? 'bg-indigo-500 text-white' : 'bg-slate-700 text-slate-300'
+                  }`}
+                >
+                  {i + 1}
+                </span>
+                <span className="flex-1 min-w-0">
+                  <span className="block font-semibold truncate">{section.name}</span>
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-0.5 text-xs text-slate-400">
+                    <span>{section.bars} bars</span>
+                    {own && (
+                      <span className="px-1.5 py-px rounded bg-amber-500/15 text-amber-300 font-semibold tabular-nums">
+                        {timingLabel(sectionBpm(song, section), sectionMeter(song, section))}
+                      </span>
+                    )}
+                    {section.cue && <span className="text-amber-400/90">Cue</span>}
+                  </span>
+                </span>
+                {isStart && !playing && (
+                  <span className="text-xs font-bold uppercase tracking-wider text-indigo-300">Start</span>
+                )}
+                {isCurrent && (
+                  <span className={`text-xs font-bold uppercase tracking-wider ${countingIn ? 'text-amber-300' : 'text-indigo-200'}`}>
+                    {countingIn ? 'Count-in' : 'Now'}
+                  </span>
+                )}
+                {isCurrent && !countingIn && (
+                  <span
+                    className="absolute left-0 bottom-0 h-1 bg-indigo-400 transition-[width] duration-200"
+                    style={{ width: `${(bar / section.bars) * 100}%` }}
+                    aria-hidden
+                  />
+                )}
+              </button>
+            </li>
+          );
+        })}
+      </ol>
     </div>
   );
 }

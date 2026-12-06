@@ -40,7 +40,8 @@ vi.mock('@capacitor-community/keep-awake', () => ({
     allowSleep: () => Promise.resolve(),
   },
 }));
-vi.mock('./cueAudio', () => ({
+vi.mock('./cueAudio', async (actual) => ({
+  ...(await actual<typeof import('./cueAudio')>()),
   preloadAllCueBuffers: () => env.preload ?? Promise.resolve(),
   getCueBuffer: (word: string) =>
     env.missingCues.has(word) ? null : { kind: 'cue', word },
@@ -554,5 +555,75 @@ describe('audio taken away by the system', () => {
     release();
     await failed;
     expect(engine.isPlaying).toBe(false);
+  });
+});
+
+describe('starting mid-song and changing tempo or meter', () => {
+  const song: Song = {
+    id: 's',
+    name: 'Test',
+    bpm: 120,
+    timeSignature: '4/4',
+    sections: [
+      { name: 'Verse', bars: 2, cue: { bar: 2, words: ['chorus', '2', '3', '4'] } },
+      { name: 'Chorus', bars: 2, timeSignature: '3/4', bpm: 90 },
+      { name: 'Odd', bars: 1, timeSignature: '7/8' },
+    ],
+  };
+
+  it('each beat lasts as long as its own section’s beats', async () => {
+    const AudioEngine = await loadEngine('ios');
+    await play(AudioEngine, song);
+    vi.advanceTimersByTime(20_000);
+
+    const times = clicks().map((c) => c.time);
+    // 8 beats at 120, then 6 at 90, then 7 eighths at 240 (same pulse as 120).
+    expect(times).toHaveLength(8 + 6 + 7);
+    const gaps = times.slice(1).map((t, i) => t - times[i]);
+    gaps.slice(0, 8).forEach((g) => expect(g).toBeCloseTo(0.5, 9));
+    gaps.slice(8, 14).forEach((g) => expect(g).toBeCloseTo(60 / 90, 9));
+    gaps.slice(14).forEach((g) => expect(g).toBeCloseTo(0.25, 9));
+  });
+
+  it('accents follow each section’s own meter', async () => {
+    const AudioEngine = await loadEngine('ios');
+    await play(AudioEngine, song);
+    vi.advanceTimersByTime(20_000);
+
+    const kinds = clicks().map((c) => (c.kind === 'accent' ? 'A' : '.')).join('');
+    expect(kinds).toBe('A...A...' + 'A..A..' + 'A.A.A..');
+  });
+
+  it('starts at the chosen section, with a count-in in its tempo and meter', async () => {
+    const AudioEngine = await loadEngine('ios');
+    const engine = new AudioEngine();
+    const beats: BeatInfo[] = [];
+    engine.setCallbacks((b) => beats.push(b), () => {});
+    await engine.start(song, { from: 1, countIn: true });
+    vi.advanceTimersByTime(20_000);
+
+    expect(
+      beats.map((b) => `${b.countIn ? 'in' : b.sectionName}:${b.bar}.${b.beat}${b.cueWord ? `:${b.cueWord}` : ''}`)
+    ).toEqual([
+      // The verse's cue doesn't fit the 3/4 bar, so the count-in names the chorus.
+      'in:1.1:chorus', 'in:1.2:2', 'in:1.3:3',
+      'Chorus:1.1', 'Chorus:1.2', 'Chorus:1.3', 'Chorus:2.1', 'Chorus:2.2', 'Chorus:2.3',
+      'Odd:1.1', 'Odd:1.2', 'Odd:1.3', 'Odd:1.4', 'Odd:1.5', 'Odd:1.6', 'Odd:1.7',
+    ]);
+    expect(beats.slice(0, 3).every((b) => b.sectionIndex === 1 && b.bpm === 90)).toBe(true);
+    const times = clicks().map((c) => c.time);
+    expect(times[0]).toBeCloseTo(0.05, 9);
+    expect(times[3] - times[2]).toBeCloseTo(60 / 90, 9);
+  });
+
+  it('without a count-in, the first click is the section’s first beat', async () => {
+    const AudioEngine = await loadEngine('ios');
+    const engine = new AudioEngine();
+    const beats: BeatInfo[] = [];
+    engine.setCallbacks((b) => beats.push(b), () => {});
+    await engine.start(song, { from: 2 });
+    vi.advanceTimersByTime(5000);
+    expect(beats[0]).toMatchObject({ sectionName: 'Odd', bar: 1, beat: 1, countIn: false, bpm: 240 });
+    expect(beats).toHaveLength(7);
   });
 });

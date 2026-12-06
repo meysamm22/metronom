@@ -1,4 +1,5 @@
-import type { Section, Song } from './types';
+import { defaultCueWords, SILENT_CUE } from './types';
+import type { Section, Song, TimeSignature } from './types';
 
 /** What the song editor edits. */
 export type SongDraft = Omit<Song, 'id'>;
@@ -18,12 +19,39 @@ export function discardWarning(
       bpm,
       timeSignature,
       // A cue that was turned off again is the same as none.
-      sections.map((s) => [s.name, s.bars, s.cue?.bar, s.cue?.words]),
+      sections.map((s) => [s.name, s.bars, s.timeSignature, s.bpm, s.cue?.bar, s.cue?.words]),
     ]);
   if (content(before) === content(now)) return null;
   return isNew
     ? "This song hasn't been saved. Discard it?"
     : "Your changes to this song haven't been saved. Discard them?";
+}
+
+/**
+ * A cue has one word per beat, so a new time signature needs new counts. The
+ * voice word (what it announces) is kept.
+ */
+export function retimeCue(section: Section, ts: TimeSignature): Section {
+  if (!section.cue) return section;
+  const first = section.cue.words[0];
+  const voice = first && first !== SILENT_CUE ? first : 'verse';
+  return { ...section, cue: { ...section.cue, words: defaultCueWords(ts, voice) } };
+}
+
+/**
+ * A new length for a section. A cue on the last bar stays on the last bar, as
+ * that's where it announces the next section; no cue is left past the end.
+ */
+export function withBars(section: Section, bars: number): Section {
+  const length = Math.min(99, Math.max(1, Math.round(bars) || 1));
+  const { cue } = section;
+  if (!cue) return { ...section, bars: length };
+  const onLast = cue.bar === section.bars;
+  return {
+    ...section,
+    bars: length,
+    cue: { ...cue, bar: onLast ? length : Math.min(cue.bar, length) },
+  };
 }
 
 /** What stops a song from being saved. Sections are 0-based indices. */

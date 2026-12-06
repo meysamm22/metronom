@@ -49,6 +49,10 @@ export interface Section {
   name: string;
   bars: number;
   cue?: CueConfig;
+  /** This section's own time signature; otherwise the song's. */
+  timeSignature?: TimeSignature;
+  /** This section's own tempo, counting its own clicks; otherwise see sectionBpm(). */
+  bpm?: number;
 }
 
 export interface Song {
@@ -60,7 +64,12 @@ export interface Song {
 }
 
 export interface BeatInfo {
+  /** The section in song.sections (during a count-in, the one it leads into). */
   sectionIndex: number;
+  /** The extra bar played before a section when starting mid-song. */
+  countIn: boolean;
+  bpm: number;
+  timeSignature: TimeSignature;
   sectionName: string;
   bar: number;
   totalBars: number;
