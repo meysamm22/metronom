@@ -63,6 +63,15 @@ export interface Song {
   sections: Section[];
 }
 
+/** A running order of songs, e.g. for a gig. A song can be in several. */
+export interface Setlist {
+  id: string;
+  name: string;
+  songIds: string[];
+  /** When it was made (ms): setlists are listed newest first, on every device. */
+  createdAt?: number;
+}
+
 export interface BeatInfo {
   /** The section in song.sections (during a count-in, the one it leads into). */
   sectionIndex: number;

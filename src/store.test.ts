@@ -36,6 +36,45 @@ const fake = vi.hoisted(() => {
     networkDown: false,
     /** Login error that getUser() returns (it doesn't throw). */
     authError: null as Error | null,
+    /** The setlists table (false: migration not applied yet). */
+    setlists: new Map<string, { id: string; name: string; song_ids: string[]; created_at: string }>(),
+    setlistsTable: true,
+  };
+
+  const missingTable = { code: 'PGRST205' };
+  /** The setlists table, as far as the store uses it. */
+  const setlistsApi = {
+    upsert: async (row: {
+      id: string;
+      name: string;
+      song_ids: string[];
+      created_at?: string;
+    }): Promise<Result> => {
+      if (!state.setlistsTable) return { error: missingTable };
+      const prev = state.setlists.get(row.id);
+      // Like the real table: created_at defaults to the upload time.
+      const created_at = row.created_at ?? prev?.created_at ?? new Date(++state.clock).toISOString();
+      state.setlists.set(row.id, { ...prev, ...row, created_at });
+      state.log.push(`setlist ${row.id}`);
+      return { error: null };
+    },
+    delete: () => ({
+      eq: async (_col: string, id: string): Promise<Result> => {
+        if (!state.setlistsTable) return { error: missingTable };
+        state.setlists.delete(id);
+        state.log.push(`delete setlist ${id}`);
+        return { error: null };
+      },
+    }),
+    select: () => ({
+      order: async () =>
+        state.setlistsTable
+          ? {
+              data: [...state.setlists.values()].sort((a, b) => b.created_at.localeCompare(a.created_at)),
+              error: null,
+            }
+          : { data: null, error: missingTable },
+    }),
   };
 
   const byPosition = (a: Row, b: Row) =>
@@ -50,7 +89,7 @@ const fake = vi.hoisted(() => {
         return { data: { user: state.user } };
       },
     },
-    from: () => ({
+    from: (table: string) => table === 'setlists' ? setlistsApi : ({
       upsert: async (row: Omit<Row, 'position' | 'created_at'>): Promise<Result> => {
         if (state.hold) await state.hold;
         if (state.failUpsertFor === row.id) return { error: { code: '500' } };
@@ -184,6 +223,8 @@ beforeEach(() => {
   server.log = [];
   server.networkDown = false;
   server.authError = null;
+  server.setlists.clear();
+  server.setlistsTable = true;
   net.onLine = true;
   vi.stubGlobal('navigator', net);
   vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -202,8 +243,8 @@ describe('offline and signed out', () => {
     store.saveSong(song('b'));
     await settle();
 
-    expect(ids(store.loadSongs())).toEqual(['a', 'b']);
-    expect(pending().map((p) => p.type)).toEqual(['upsert', 'upsert']);
+    expect(ids(store.loadSongs())).toEqual(['b', 'a']);
+    expect(pending().map((p) => p.type)).toEqual(['upsert', 'upsert', 'order']);
     expect(server.rows.size).toBe(0);
     expect(await store.syncWithRemote()).toBeNull();
   });
@@ -215,7 +256,7 @@ describe('offline and signed out', () => {
     await settle();
 
     expect(server.rows.size).toBe(0);
-    expect(pending()).toHaveLength(1);
+    expect(store.unsyncedChanges()).toBe(1);
     expect(ids(store.loadSongs())).toEqual(['a']);
   });
 
@@ -226,21 +267,22 @@ describe('offline and signed out', () => {
     store.saveSong(song('a', 'second'));
     store.saveSong(song('b'));
     store.deleteSong('b');
-    expect(pending()).toEqual([
+    expect(pending().filter((p) => p.type !== 'order')).toEqual([
       { type: 'upsert', song: song('a', 'second') },
       { type: 'delete', id: 'b' },
     ]);
 
     net.onLine = true;
     expect(ids(await store.syncWithRemote())).toEqual(['a']);
-    expect(server.log.filter((l) => l !== 'getUser')).toEqual(['upsert a', 'delete b']);
+    // The order always goes last, after the song exists on the server.
+    expect(server.log.filter((l) => l !== 'getUser')).toEqual(['upsert a', 'delete b', 'order a']);
     expect(server.rows.get('a')?.name).toBe('second');
     expect(pending()).toEqual([]);
   });
 });
 
 describe('unsynced changes (for the warning before logging out)', () => {
-  it('counts each changed song once, plus the order, until they are uploaded', async () => {
+  it('counts each changed song once until they are uploaded', async () => {
     net.onLine = false;
     const store = await newDevice();
     expect(store.unsyncedChanges()).toBe(0);
@@ -249,7 +291,7 @@ describe('unsynced changes (for the warning before logging out)', () => {
     expect(store.unsyncedChanges()).toBe(1);
     store.deleteSong('b');
     store.saveSongOrder(['a']);
-    expect(store.unsyncedChanges()).toBe(3);
+    expect(store.unsyncedChanges()).toBe(2);
 
     net.onLine = true;
     await store.syncWithRemote();
@@ -299,12 +341,12 @@ describe('signed in', () => {
     server.failUpsertFor = 'b';
     expect(await store.syncWithRemote()).toBeNull();
     expect([...server.rows.keys()]).toEqual(['a']);
-    expect(pending().map((p) => p.song?.id)).toEqual(['b', 'c']);
+    expect(pending().map((p) => p.song?.id ?? p.type)).toEqual(['b', 'c', 'order']);
     // Local songs are untouched by the failure.
-    expect(ids(store.loadSongs())).toEqual(['a', 'b', 'c']);
+    expect(ids(store.loadSongs())).toEqual(['c', 'b', 'a']);
 
     server.failUpsertFor = null;
-    expect(ids(await store.syncWithRemote())).toEqual(['a', 'b', 'c']);
+    expect(ids(await store.syncWithRemote())).toEqual(['c', 'b', 'a']);
     expect(pending()).toEqual([]);
   });
 
@@ -350,6 +392,167 @@ describe('signed in', () => {
   });
 });
 
+describe('new songs go at the top', () => {
+  it('on this device, and editing a song doesn’t move it', async () => {
+    const store = await newDevice();
+    ['a', 'b', 'c'].forEach((id) => store.saveSong(song(id)));
+    expect(ids(store.loadSongs())).toEqual(['c', 'b', 'a']);
+    store.saveSong(song('a', 'renamed'));
+    expect(ids(store.loadSongs())).toEqual(['c', 'b', 'a']);
+  });
+
+  it('above songs the user ordered by hand', async () => {
+    const store = await newDevice();
+    ['a', 'b'].forEach((id) => store.saveSong(song(id)));
+    store.saveSongOrder(['a', 'b']);
+    store.saveSong(song('c'));
+    expect(ids(store.loadSongs())).toEqual(['c', 'a', 'b']);
+  });
+
+  it('and stay there after syncing, and on other devices', async () => {
+    const phone = await newDevice();
+    ['a', 'b'].forEach((id) => phone.saveSong(song(id)));
+    await settle();
+    phone.saveSong(song('c'));
+    await settle();
+    expect(ids(phone.loadSongs())).toEqual(['c', 'b', 'a']);
+    expect(serverOrder()).toEqual(['c', 'b', 'a']);
+
+    const tablet = await newDevice();
+    expect(ids(await tablet.syncWithRemote())).toEqual(['c', 'b', 'a']);
+  });
+
+  it('even when added and edited offline, before the server has it', async () => {
+    const phone = await newDevice();
+    phone.saveSong(song('a'));
+    await settle();
+    net.onLine = false;
+    phone.saveSong(song('b', 'first'));
+    phone.saveSong(song('b', 'second'));
+    net.onLine = true;
+    await phone.syncWithRemote();
+    expect(serverOrder()).toEqual(['b', 'a']);
+    expect(server.rows.get('b')?.position).toBe(0);
+  });
+});
+
+async function captureReports() {
+  const reports: Report[] = [];
+  (await import('./report')).setReporter((r) => reports.push(r));
+  return reports;
+}
+
+describe('setlists', () => {
+  // Made in this order: each a second after the one before.
+  const made = new Map<string, number>();
+  const list = (id: string, name: string, songIds: string[] = []) => {
+    if (!made.has(id)) made.set(id, Date.UTC(2026, 0, 1) + made.size * 1000);
+    return { id, name, songIds, createdAt: made.get(id) };
+  };
+
+  it('newest first, and changes reach the server', async () => {
+    const store = await newDevice();
+    store.saveSetlist(list('gig', 'Friday gig'));
+    store.saveSetlist(list('reh', 'Rehearsal'));
+    store.saveSetlist(list('gig', 'Friday gig', ['b', 'a']));
+    await settle();
+    expect(store.loadSetlists().map((s) => s.name)).toEqual(['Rehearsal', 'Friday gig']);
+    expect(server.setlists.get('gig')?.song_ids).toEqual(['b', 'a']);
+    expect(pending()).toEqual([]);
+  });
+
+  it('another device gets them, in the same order', async () => {
+    const phone = await newDevice();
+    phone.saveSetlist(list('gig', 'Friday gig', ['a']));
+    phone.saveSetlist(list('reh', 'Rehearsal'));
+    await settle();
+
+    const tablet = await newDevice();
+    await tablet.syncWithRemote();
+    expect(tablet.loadSetlists()).toEqual([list('reh', 'Rehearsal'), list('gig', 'Friday gig', ['a'])]);
+  });
+
+  it('deleting a setlist keeps its songs', async () => {
+    const store = await newDevice();
+    store.saveSong(song('a'));
+    store.saveSetlist(list('gig', 'Friday gig', ['a']));
+    await settle();
+    store.deleteSetlist('gig');
+    await settle();
+    expect(store.loadSetlists()).toEqual([]);
+    expect(server.setlists.size).toBe(0);
+    expect(ids(store.loadSongs())).toEqual(['a']);
+    expect(server.rows.has('a')).toBe(true);
+  });
+
+  it('deleting a song takes it out of every setlist', async () => {
+    const store = await newDevice();
+    ['a', 'b'].forEach((id) => store.saveSong(song(id)));
+    store.saveSetlist(list('gig', 'Gig', ['a', 'b']));
+    store.saveSetlist(list('reh', 'Rehearsal', ['b']));
+    store.deleteSong('b');
+    await settle();
+    expect(store.loadSetlists().map((s) => s.songIds)).toEqual([[], ['a']]);
+    expect(server.setlists.get('gig')?.song_ids).toEqual(['a']);
+    expect(server.setlists.get('reh')?.song_ids).toEqual([]);
+  });
+
+  it('made offline in one order and uploaded in another, they stay newest first', async () => {
+    net.onLine = false;
+    const phone = await newDevice();
+    phone.saveSetlist(list('old', 'Old'));
+    phone.saveSetlist(list('new', 'New'));
+    phone.saveSetlist(list('old', 'Old', ['a'])); // now queued after "New"
+    net.onLine = true;
+    await phone.syncWithRemote();
+    expect(phone.loadSetlists().map((s) => s.id)).toEqual(['new', 'old']);
+
+    const tablet = await newDevice();
+    await tablet.syncWithRemote();
+    expect(tablet.loadSetlists().map((s) => s.id)).toEqual(['new', 'old']);
+  });
+
+  it('a setlist made offline is uploaded later, and not lost meanwhile', async () => {
+    net.onLine = false;
+    const store = await newDevice();
+    store.saveSetlist(list('gig', 'Friday gig'));
+    expect(store.unsyncedChanges()).toBe(1);
+    net.onLine = true;
+    await store.syncWithRemote();
+    expect(server.setlists.has('gig')).toBe(true);
+    expect(store.loadSetlists().map((s) => s.id)).toEqual(['gig']);
+  });
+
+  describe('before the setlists migration', () => {
+    beforeEach(() => {
+      server.setlistsTable = false;
+    });
+
+    it('setlists stay on the device and wait; songs still sync', async () => {
+      const store = await newDevice();
+      store.saveSong(song('a'));
+      store.saveSetlist(list('gig', 'Friday gig', ['a']));
+      await settle();
+      expect(server.rows.has('a')).toBe(true);
+      expect(store.loadSetlists().map((s) => s.name)).toEqual(['Friday gig']);
+      expect(pending().map((p) => p.type)).toEqual(['setlist']);
+    });
+
+    it('is reported, then uploaded once the migration is applied', async () => {
+      const store = await newDevice();
+      const reports = await captureReports();
+      store.saveSetlist(list('gig', 'Friday gig'));
+      await settle();
+      expect(reports.map((r) => r.where)).toContain('store.setlists-missing');
+
+      server.setlistsTable = true;
+      await store.syncWithRemote();
+      expect(server.setlists.has('gig')).toBe(true);
+      expect(pending()).toEqual([]);
+    });
+  });
+});
+
 describe('song order', () => {
   it('a reorder is saved to the server', async () => {
     const store = await newDevice();
@@ -380,14 +583,16 @@ describe('song order', () => {
     ['a', 'b'].forEach((id) => store.saveSong(song(id)));
     await settle();
 
+    expect(serverOrder()).toEqual(['b', 'a']);
+
     net.onLine = false;
-    store.saveSongOrder(['b', 'a']);
+    store.saveSongOrder(['a', 'b']);
     await settle();
-    expect(serverOrder()).toEqual(['a', 'b']);
+    expect(serverOrder()).toEqual(['b', 'a']);
 
     net.onLine = true;
-    expect(ids(await store.syncWithRemote())).toEqual(['b', 'a']);
-    expect(serverOrder()).toEqual(['b', 'a']);
+    expect(ids(await store.syncWithRemote())).toEqual(['a', 'b']);
+    expect(serverOrder()).toEqual(['a', 'b']);
   });
 
   it('a reorder made during a sync is not undone by the older server order', async () => {
@@ -492,12 +697,6 @@ describe('song order', () => {
 });
 
 describe('error reports', () => {
-  async function captureReports() {
-    const reports: Report[] = [];
-    (await import('./report')).setReporter((r) => reports.push(r));
-    return reports;
-  }
-
   it('a server error during sync is reported', async () => {
     const store = await newDevice();
     const reports = await captureReports();
@@ -548,7 +747,7 @@ describe('error reports', () => {
     await settle();
 
     expect(reports).toEqual([]);
-    expect(pending()).toHaveLength(1);
+    expect(store.unsyncedChanges()).toBe(1);
   });
 
   it('corrupt song storage is reported instead of silently showing no songs', async () => {

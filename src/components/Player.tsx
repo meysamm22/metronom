@@ -19,7 +19,10 @@ interface Notice {
 }
 
 interface Props {
-  song: Song;
+  /** The list the song was picked from, to go to the next or previous one. */
+  queue: Song[];
+  startIndex: number;
+  listName: string;
   onBack: () => void;
 }
 
@@ -28,7 +31,10 @@ interface Props {
  * (where you are, the beat, what's next) and the song's sections below.
  * Tap a section to start from it; while playing, tap one to jump to it.
  */
-export default function Player({ song, onBack }: Props) {
+export default function Player({ queue, startIndex, listName, onBack }: Props) {
+  const [index, setIndex] = useState(startIndex);
+  const song = queue[index];
+  const nextSong = queue[index + 1] ?? null;
   const engineRef = useRef<AudioEngine | null>(null);
   const [playing, setPlaying] = useState(false);
   const [beat, setBeat] = useState<BeatInfo | null>(null);
@@ -79,7 +85,7 @@ export default function Player({ song, onBack }: Props) {
     setBeat(null);
   };
 
-  const play = async (from: number) => {
+  const play = async (from: number, target: Song = song) => {
     const engine = engineRef.current;
     if (!engine) return;
     const attempt = ++attemptRef.current;
@@ -88,7 +94,7 @@ export default function Player({ song, onBack }: Props) {
     setBeat(null);
     setPlaying(true);
     try {
-      const missing = await engine.start(song, { from, countIn: from > 0 && countIn });
+      const missing = await engine.start(target, { from, countIn: from > 0 && countIn });
       if (missing.length && attempt === attemptRef.current) {
         setNotice({
           kind: 'warning',
@@ -99,8 +105,8 @@ export default function Player({ song, onBack }: Props) {
       }
     } catch (e) {
       reportError(e, 'player.start', {
-        bpm: song.bpm,
-        timeSignature: song.timeSignature,
+        bpm: target.bpm,
+        timeSignature: target.timeSignature,
         from,
       });
       if (attempt !== attemptRef.current) return;
@@ -120,6 +126,17 @@ export default function Player({ song, onBack }: Props) {
     setFinished(false);
     // While playing, jump there straight away.
     if (playing) void play(index);
+  };
+
+  /** Another song in the list. Keeps playing if it was, from its start. */
+  const goTo = (to: number, autoplay = playing) => {
+    if (!queue[to]) return;
+    stop();
+    setIndex(to);
+    setStartFrom(0);
+    setFinished(false);
+    setNotice(null);
+    if (autoplay) void play(0, queue[to]);
   };
 
   const toggleCountIn = (on: boolean) => {
@@ -145,16 +162,44 @@ export default function Player({ song, onBack }: Props) {
           ←
         </button>
         <div className="flex-1 min-w-0">
+          {queue.length > 1 && (
+            <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-indigo-300/90 truncate">
+              {listName} · {index + 1} of {queue.length}
+            </p>
+          )}
           <h1 className="text-lg font-bold truncate">{song.name}</h1>
           <p className="text-sm text-slate-400 truncate">
             {timingLabel(song.bpm, song.timeSignature)} · {song.sections.length} sections ·{' '}
             {formatDuration(songSeconds(song))}
           </p>
         </div>
+        {queue.length > 1 && (
+          <div className="flex items-center ml-2 -mr-1 flex-shrink-0">
+            <button
+              onClick={() => goTo(index - 1)}
+              disabled={index === 0}
+              className="w-10 h-10 rounded-full text-2xl leading-none text-slate-300 active:bg-slate-800 disabled:opacity-25"
+              aria-label="Previous song"
+            >
+              ‹
+            </button>
+            <button
+              onClick={() => goTo(index + 1)}
+              disabled={!nextSong}
+              className="w-10 h-10 rounded-full text-2xl leading-none text-slate-300 active:bg-slate-800 disabled:opacity-25"
+              aria-label="Next song"
+            >
+              ›
+            </button>
+          </div>
+        )}
       </div>
 
       <Stage
+        key={`stage-${song.id}`}
         song={song}
+        nextSong={nextSong}
+        listName={listName}
         beat={beat}
         beatKey={beatKey}
         playing={playing}
@@ -166,6 +211,7 @@ export default function Player({ song, onBack }: Props) {
       />
 
       <SectionList
+        key={`sections-${song.id}`}
         song={song}
         current={current}
         countingIn={!!beat?.countIn}
@@ -189,16 +235,35 @@ export default function Player({ song, onBack }: Props) {
             {notice.text}
           </div>
         )}
-        <button
-          onClick={() => (playing ? stop() : void play(startFrom))}
-          className={`w-full py-5 short:py-3.5 rounded-2xl text-xl font-bold transition-colors truncate px-4 ${
-            playing
-              ? 'bg-red-600 hover:bg-red-700 active:bg-red-800 text-white'
-              : 'bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white'
-          }`}
-        >
-          {playing ? '■  Stop' : startFrom > 0 ? `▶  Play from ${start.name}` : '▶  Play'}
-        </button>
+        {finished && !playing && nextSong ? (
+          // The song is over: going on through the list is the likely next step.
+          <div className="flex gap-2">
+            <button
+              onClick={() => void play(startFrom)}
+              className="px-5 py-5 short:py-3.5 rounded-2xl text-base font-bold bg-slate-800 border border-slate-700 text-slate-200 active:bg-slate-700"
+              aria-label={`Play ${song.name} again`}
+            >
+              ↺ Again
+            </button>
+            <button
+              onClick={() => goTo(index + 1, true)}
+              className="flex-1 min-w-0 py-5 short:py-3.5 px-4 rounded-2xl text-xl font-bold bg-indigo-600 active:bg-indigo-800 text-white truncate"
+            >
+              ▶  Next: {nextSong.name}
+            </button>
+          </div>
+        ) : (
+          <button
+            onClick={() => (playing ? stop() : void play(startFrom))}
+            className={`w-full py-5 short:py-3.5 rounded-2xl text-xl font-bold transition-colors truncate px-4 ${
+              playing
+                ? 'bg-red-600 hover:bg-red-700 active:bg-red-800 text-white'
+                : 'bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white'
+            }`}
+          >
+            {playing ? '■  Stop' : startFrom > 0 ? `▶  Play from ${start.name}` : '▶  Play'}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -206,6 +271,8 @@ export default function Player({ song, onBack }: Props) {
 
 interface StageProps {
   song: Song;
+  nextSong: Song | null;
+  listName: string;
   beat: BeatInfo | null;
   beatKey: number;
   playing: boolean;
@@ -275,7 +342,9 @@ function Stage(props: StageProps) {
         ) : (
           <p className="text-slate-400 text-sm">
             {finished && !playing
-              ? 'Tap Play to go again, or pick a section below.'
+              ? props.nextSong
+                ? `Up next in ${props.listName}: ${props.nextSong.name}`
+                : 'Tap Play to go again, or pick a section below.'
               : `${start.bars} bars · ${formatDuration(songSeconds(song, startFrom))} to the end`}
           </p>
         )}

@@ -34,6 +34,8 @@ npm run android   # builds the web app, syncs, and opens Android Studio
 
 Create a `.env` file with `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` before building. Without them the app still works in local-only mode (no account/sync).
 
+Database changes are in `supabase/migrations/`. Apply new ones in the Supabase SQL editor (paste the file and run it) or with `supabase db push`. Until `20261206000000_setlists.sql` is applied, setlists work on each device but don't sync.
+
 ## Tests
 
 ```bash
@@ -47,6 +49,7 @@ npm run test:watch  # re-run on save
 - `src/session.test.ts`: logging out with the real Supabase client (online, offline, bad Wi-Fi, server error, expired login), including reopening the app.
 - `src/onboarding.test.ts`, `src/tour.test.ts`, `src/welcomeArt.test.ts`: who sees the welcome pages and tour, every tour step still points at something on screen, and the welcome drawings.
 - `src/playback.test.ts`: each section's own tempo and time signature (keeping the pulse across meters), starting mid-song, the count-in, song length.
+- `src/setlists.test.ts` and the setlist part of `src/store.test.ts`: setlists, their order, syncing them (also before the migration), and deleting songs or setlists.
 - `src/songForm.test.ts`: what stops a song from being saved and the message shown, and when Cancel asks first.
 - `src/report.test.ts`, `src/sentry.test.ts`, `src/cueAudio.test.ts`: error reporting, what data leaves the phone, cue loading on iOS.
 

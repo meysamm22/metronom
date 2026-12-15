@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import type { Song } from './types';
+import type { Setlist, Song } from './types';
 import { supabase, isSupabaseConfigured } from './supabase';
 import {
   loadSongs,
@@ -10,10 +10,15 @@ import {
   clearLocalData,
   saveSongOrder,
   unsyncedChanges,
+  loadSetlists,
+  saveSetlist,
+  deleteSetlist,
 } from './store';
 import { demoSongs } from './demoSongs';
 import { reportAuthError, reportWarning } from './report';
 import { logOut, logOutWarning } from './session';
+import { newSetlist, withSong } from './setlists';
+import { openListPreferred, setOpenListPreferred } from './preferences';
 import {
   markTourDone,
   markWelcomeSeen,
@@ -39,7 +44,8 @@ const SEEDED_KEY = 'metronom.demosSeeded';
 function seedDemosIfNeeded(): void {
   if (localStorage.getItem(SEEDED_KEY)) return;
   if (loadSongs().length === 0) {
-    for (const s of demoSongs) {
+    // Each new song goes to the top, so add them last to first.
+    for (const s of [...demoSongs].reverse()) {
       saveSong(s);
     }
   }
@@ -62,7 +68,13 @@ export default function App() {
   const [touring, setTouring] = useState(tourPending);
   // Local store is synchronous: songs are available on first render, offline.
   const [songs, setSongs] = useState<Song[]>(() => loadSongs());
-  const [selectedSong, setSelectedSong] = useState<Song | null>(null);
+  const [setlists, setSetlists] = useState<Setlist[]>(() => loadSetlists());
+  const [openListId, setOpenListId] = useState(openListPreferred);
+  const openList = setlists.find((s) => s.id === openListId) ?? null;
+  /** What the player plays through: the list the song was picked from. */
+  const [playing, setPlaying] = useState<{ queue: Song[]; index: number; listName: string } | null>(
+    null
+  );
   const [editingSong, setEditingSong] = useState<Song | undefined>(undefined);
 
   useEffect(() => {
@@ -103,11 +115,15 @@ export default function App() {
 
   const refresh = useCallback(() => {
     setSongs(loadSongs());
+    setSetlists(loadSetlists());
   }, []);
 
   const sync = useCallback(async () => {
     const remote = await syncWithRemote();
-    if (remote) setSongs(remote);
+    if (remote) {
+      setSongs(remote);
+      setSetlists(loadSetlists());
+    }
   }, []);
 
   // Initial sync + demo seeding, once auth state is known and the user is
@@ -128,9 +144,36 @@ export default function App() {
     return () => window.removeEventListener('online', onOnline);
   }, [sync]);
 
-  const handleSelect = (song: Song) => {
-    setSelectedSong(song);
+  const handleSelect = (song: Song, queue: Song[]) => {
+    setPlaying({
+      queue,
+      index: Math.max(0, queue.findIndex((s) => s.id === song.id)),
+      listName: openList?.name ?? 'All songs',
+    });
     setView('player');
+  };
+
+  const chooseList = (id: string | null) => {
+    setOpenListId(id);
+    setOpenListPreferred(id);
+  };
+
+  const handleSetlistChange = (setlist: Setlist) => {
+    saveSetlist(setlist);
+    setSetlists(loadSetlists());
+  };
+
+  const handleSetlistCreate = (name: string, songIds: string[]) => {
+    const setlist = { ...newSetlist(name), songIds };
+    saveSetlist(setlist);
+    setSetlists(loadSetlists());
+    return setlist;
+  };
+
+  const handleSetlistDelete = (id: string) => {
+    deleteSetlist(id);
+    setSetlists(loadSetlists());
+    if (openListId === id) chooseList(null);
   };
 
   const handleEdit = (song: Song) => {
@@ -154,14 +197,17 @@ export default function App() {
   };
 
   const handleSave = (song: Song) => {
+    const isNew = !songs.some((s) => s.id === song.id);
     saveSong(song);
+    // Made while a setlist is open: it goes in that setlist too.
+    if (isNew && openList) saveSetlist(withSong(openList, song.id));
     refresh();
     setView('list');
   };
 
   const handleBack = () => {
     setView('list');
-    setSelectedSong(null);
+    setPlaying(null);
   };
 
   const handleLogout = async () => {
@@ -177,12 +223,14 @@ export default function App() {
       clearLocalData();
       localStorage.removeItem(SEEDED_KEY);
       setSongs([]);
+      setSetlists([]);
+      chooseList(null);
     }
     localStorage.removeItem(LOCAL_OK_KEY);
     setLocalOk(false);
     setSession(null);
     setView('list');
-    setSelectedSong(null);
+    setPlaying(null);
     setEditingSong(undefined);
   };
 
@@ -215,8 +263,15 @@ export default function App() {
     return <Auth onContinueOffline={handleContinueOffline} />;
   }
 
-  if (view === 'player' && selectedSong) {
-    return <Player song={selectedSong} onBack={handleBack} />;
+  if (view === 'player' && playing) {
+    return (
+      <Player
+        queue={playing.queue}
+        startIndex={playing.index}
+        listName={playing.listName}
+        onBack={handleBack}
+      />
+    );
   }
 
   // The tour starts on the list and continues in the editor.
@@ -231,6 +286,12 @@ export default function App() {
       ) : (
         <SongList
           songs={songs}
+          setlists={setlists}
+          active={openList}
+          onActiveChange={chooseList}
+          onSetlistChange={handleSetlistChange}
+          onSetlistCreate={handleSetlistCreate}
+          onSetlistDelete={handleSetlistDelete}
           loading={false}
           signedIn={!!session}
           onSelect={handleSelect}

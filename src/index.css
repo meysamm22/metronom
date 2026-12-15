@@ -109,11 +109,36 @@ input, select, textarea {
 @keyframes beat-word {
   from { transform: scale(0.8); opacity: 0.3; }
 }
-.pages {
+.pages,
+.no-scrollbar {
   scrollbar-width: none;
 }
-.pages::-webkit-scrollbar {
+.pages::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+/* Bottom sheets. */
+.sheet-up {
+  animation: sheet-up 0.22s ease-out;
+}
+@keyframes sheet-up {
+  from { transform: translateY(40px); opacity: 0; }
+}
+.sheet-fade {
+  animation: sheet-fade 0.22s ease-out;
+}
+@keyframes sheet-fade {
+  from { opacity: 0; }
+}
+
+/* Song editor: the section just added with +. */
+.section-added {
+  animation: section-added 1.6s ease-out;
+}
+@keyframes section-added {
+  0%, 30% { border-color: #818cf8; box-shadow: 0 0 0 3px rgb(129 140 248 / 0.35); }
+  100% { box-shadow: 0 0 0 3px rgb(129 140 248 / 0); }
 }
 
 /* Learning tour. */
@@ -139,7 +164,7 @@ input, select, textarea {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sound-bar, .beat-word, .tour-tap { animation: none; }
+  .sound-bar, .beat-word, .tour-tap, .section-added, .sheet-up, .sheet-fade { animation: none; }
   .ring-bar, .tour-spotlight, .tour-card { transition: none; }
 }
 

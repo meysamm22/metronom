@@ -1,4 +1,4 @@
-import type { Song, Section } from './types';
+import type { Section, Setlist, Song } from './types';
 import { supabase, isSupabaseConfigured } from './supabase';
 import {
   isNetworkError,
@@ -24,18 +24,45 @@ const PENDING_KEY = 'metronom.pending.v1';
  * songs.position column when signed in.
  */
 const ORDER_KEY = 'metronom.order.v1';
+/** Setlists, newest first. Synced to the setlists table when signed in. */
+const SETLISTS_KEY = 'metronom.setlists.v1';
 
 type PendingOp =
   | { type: 'upsert'; song: Song }
   | { type: 'delete'; id: string }
   // The order to push is read at push time, so one queued op covers any
   // number of reorders. `at` makes each reorder a distinct op (see sync).
-  | { type: 'order'; at: number };
+  | { type: 'order'; at: number }
+  | { type: 'setlist'; setlist: Setlist }
+  | { type: 'setlist-delete'; id: string };
 
 /** Ops with the same key replace each other in the queue. */
 function opKey(op: PendingOp): string {
-  if (op.type === 'order') return '__order__';
-  return op.type === 'upsert' ? op.song.id : op.id;
+  switch (op.type) {
+    case 'order':
+      return '__order__';
+    case 'upsert':
+      return op.song.id;
+    case 'delete':
+      return op.id;
+    case 'setlist':
+      return `setlist:${op.setlist.id}`;
+    case 'setlist-delete':
+      return `setlist:${op.id}`;
+  }
+}
+
+const isSetlistOp = (op: PendingOp) => op.type === 'setlist' || op.type === 'setlist-delete';
+
+/** The setlists table doesn't exist yet (database not migrated). */
+const isMissingTable = (error: { code?: string } | null) =>
+  error?.code === 'PGRST205' || error?.code === '42P01';
+
+interface SetlistRow {
+  id: string;
+  name: string;
+  song_ids: string[] | null;
+  created_at: string;
 }
 
 const sameOp = (a: PendingOp, b: PendingOp) =>
@@ -107,15 +134,55 @@ function enqueue(op: PendingOp): void {
   setPending([...getPending().filter((p) => opKey(p) !== key), op]);
 }
 
-/** How many changes (songs saved or deleted, list reordered) aren't on the server yet. */
+/**
+ * How many changes aren't on the server yet: each song saved or deleted, or
+ * 1 for a reordered list when that's all. (Adding a song also saves the
+ * order; that isn't counted as a second change.)
+ */
 export function unsyncedChanges(): number {
-  return getPending().length;
+  const pending = getPending();
+  const songs = pending.filter((op) => op.type !== 'order').length;
+  return songs || (pending.length ? 1 : 0);
 }
+
+/** The order goes last: it can only place songs the server already has. */
+const uploadOrder = (ops: PendingOp[]) => [
+  ...ops.filter((op) => op.type !== 'order'),
+  ...ops.filter((op) => op.type === 'order'),
+];
 
 export function clearLocalData(): void {
   localStorage.removeItem(SONGS_KEY);
   localStorage.removeItem(PENDING_KEY);
   localStorage.removeItem(ORDER_KEY);
+  localStorage.removeItem(SETLISTS_KEY);
+}
+
+// ---------- Setlists ----------
+
+export function loadSetlists(): Setlist[] {
+  return readJson<Setlist[]>(SETLISTS_KEY, []);
+}
+
+/** Creates (at the front) or updates a setlist: its name, songs or order. */
+export function saveSetlist(setlist: Setlist): void {
+  const all = loadSetlists();
+  const idx = all.findIndex((s) => s.id === setlist.id);
+  if (idx >= 0) all[idx] = setlist;
+  else all.unshift(setlist);
+  writeJson(SETLISTS_KEY, all);
+  enqueue({ type: 'setlist', setlist });
+  void syncWithRemote();
+}
+
+/** Deletes the setlist only; its songs stay. */
+export function deleteSetlist(id: string): void {
+  writeJson(
+    SETLISTS_KEY,
+    loadSetlists().filter((s) => s.id !== id)
+  );
+  enqueue({ type: 'setlist-delete', id });
+  void syncWithRemote();
 }
 
 /** Songs in the user's order; ones not yet placed keep their order at the end. */
@@ -143,20 +210,60 @@ export function loadSongs(): Song[] {
 export function saveSong(song: Song): void {
   const songs = loadLocalSongs();
   const idx = songs.findIndex((s) => s.id === song.id);
-  if (idx >= 0) songs[idx] = song;
-  else songs.push(song);
+  const isNew = idx < 0;
+  // New songs go at the top. The order is saved too (after the song itself
+  // in the queue): otherwise the server would list it last, by creation date,
+  // and the next sync would move it to the bottom.
+  const order = isNew ? [song.id, ...applyOrder(songs).map((s) => s.id)] : null;
+  if (isNew) songs.unshift(song);
+  else songs[idx] = song;
   saveLocalSongs(songs);
   enqueue({ type: 'upsert', song });
+  if (order) {
+    writeJson(ORDER_KEY, order);
+    enqueue({ type: 'order', at: Date.now() });
+  }
   void syncWithRemote();
 }
 
 export function deleteSong(id: string): void {
   saveLocalSongs(loadLocalSongs().filter((s) => s.id !== id));
   enqueue({ type: 'delete', id });
+  // ...and from every setlist it was in.
+  const setlists = loadSetlists();
+  for (const setlist of setlists) {
+    if (!setlist.songIds.includes(id)) continue;
+    setlist.songIds = setlist.songIds.filter((x) => x !== id);
+    enqueue({ type: 'setlist', setlist });
+  }
+  writeJson(SETLISTS_KEY, setlists);
   void syncWithRemote();
 }
 
 // ---------- Remote sync ----------
+
+/**
+ * Takes the server's setlists, unless a local change to one is still waiting
+ * (then the next sync pushes it first) or the table doesn't exist yet.
+ */
+async function pullSetlists(): Promise<void> {
+  const { data, error } = await supabase
+    .from('setlists')
+    .select('id, name, song_ids, created_at')
+    .order('created_at', { ascending: false });
+  if (isMissingTable(error)) return;
+  if (error) throw error;
+  if (getPending().some(isSetlistOp)) return;
+  writeJson(
+    SETLISTS_KEY,
+    ((data ?? []) as SetlistRow[]).map((r) => ({
+      id: r.id,
+      name: r.name,
+      songIds: r.song_ids ?? [],
+      createdAt: Date.parse(r.created_at) || undefined,
+    }))
+  );
+}
 
 let syncing = false;
 /** A sync was requested while one was running; run once more after it. */
@@ -187,7 +294,7 @@ export async function syncWithRemote(): Promise<Song[] | null> {
     if (!user) return null;
 
     // Push queued local changes first so they win over stale remote rows.
-    for (const op of getPending()) {
+    for (const op of uploadOrder(getPending())) {
       let done = true;
       if (op.type === 'upsert') {
         const { error } = await supabase.from('songs').upsert({
@@ -203,6 +310,29 @@ export async function syncWithRemote(): Promise<Song[] | null> {
       } else if (op.type === 'delete') {
         const { error } = await supabase.from('songs').delete().eq('id', op.id);
         if (error) throw error;
+      } else if (op.type === 'setlist' || op.type === 'setlist-delete') {
+        const { error } =
+          op.type === 'setlist'
+            ? await supabase.from('setlists').upsert({
+                id: op.setlist.id,
+                user_id: user.id,
+                name: op.setlist.name,
+                song_ids: op.setlist.songIds,
+                // Made offline, it may be uploaded after a newer one: keep
+                // its own time so every device lists them the same way.
+                ...(op.setlist.createdAt && {
+                  created_at: new Date(op.setlist.createdAt).toISOString(),
+                }),
+                updated_at: new Date().toISOString(),
+              })
+            : await supabase.from('setlists').delete().eq('id', op.id);
+        if (isMissingTable(error)) {
+          // Database not migrated: setlists stay on this device until it is.
+          reportWarning('setlists table is missing', 'store.setlists-missing');
+          done = false;
+        } else if (error) {
+          throw error;
+        }
       } else {
         const ids = applyOrder(loadLocalSongs()).map((s) => s.id);
         const { error } = await supabase.rpc('set_song_order', {
@@ -258,6 +388,7 @@ export async function syncWithRemote(): Promise<Song[] | null> {
 
     const songs = rows.map(rowToSong);
     saveLocalSongs(songs);
+    await pullSetlists();
     return applyOrder(songs);
   } catch (e) {
     // Queued changes stay queued and are retried on the next sync.

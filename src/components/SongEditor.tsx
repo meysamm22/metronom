@@ -63,6 +63,8 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
   const [reversedOrder, setReversedOrder] = useState(false);
   /** Problems are shown once Save has been tried, then update while typing. */
   const [triedSaving, setTriedSaving] = useState(false);
+  /** The section just added with +, highlighted once. */
+  const [justAdded, setJustAdded] = useState<number | null>(null);
   const form = useRef<HTMLDivElement>(null);
 
   const draft = { name, bpm, timeSignature: ts, sections };
@@ -170,8 +172,22 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
     updateCue(sectionIdx, { words });
   };
 
+  /** Adds an empty section and scrolls to it, so it's clear where it went. */
   const addSection = () => {
-    setSections([...sections, emptySection()]);
+    const index = sections.length;
+    flushSync(() => {
+      setSections([...sections, emptySection()]);
+      setJustAdded(index);
+    });
+    const area = form.current;
+    const card = area?.querySelector<HTMLElement>(`[data-section="${index}"]`);
+    if (!area || !card) return;
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // Not scrollIntoView(): it can move the whole page on iOS (see handleSave).
+    area.scrollTo({
+      top: area.scrollTop + card.getBoundingClientRect().top - area.getBoundingClientRect().top - 16,
+      behavior: still ? 'auto' : 'smooth',
+    });
   };
 
   /** A copy right after it: a second verse is often just like the first. */
@@ -375,9 +391,10 @@ export default function SongEditor({ song, onSave, onCancel }: Props) {
               return (
                 <div
                   key={idx}
+                  data-section={idx}
                   className={`bg-slate-800 rounded-xl border overflow-hidden ${
                     badName || badBars ? 'border-red-500/60' : 'border-slate-700'
-                  }`}
+                  } ${idx === justAdded ? 'section-added' : ''}`}
                 >
                   {/* Collapsible header — always visible */}
                   <button

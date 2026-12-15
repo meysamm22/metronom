@@ -19,9 +19,12 @@ import {
   restrictToVerticalAxis,
 } from '@dnd-kit/modifiers';
 import { CSS } from '@dnd-kit/utilities';
-import type { Song } from '../types';
-import { songMeterLabel, songTempoLabel } from '../playback';
+import { useState } from 'react';
+import type { Setlist, Song } from '../types';
+import { formatDuration, songMeterLabel, songSeconds, songTempoLabel } from '../playback';
+import { setlistSummary, songsOf, withoutSong } from '../setlists';
 import { SegnoMark, Wordmark, TAGLINE } from './Brand';
+import { AddSongsSheet, NameSheet, SetlistMenuSheet, SongSetlistsSheet } from './SetlistSheets';
 
 // Inline SVG so icons render at exactly the same size on iOS and Android
 // (the old ✎ glyph and 🗑 emoji came from different fonts).
@@ -61,6 +64,28 @@ const HelpIcon = () => (
   </svg>
 );
 
+const ListPlusIcon = () => (
+  <svg {...iconProps}>
+    <path d="M4 6h11M4 12h11M4 18h7" />
+    <path d="M18 14v6M15 17h6" />
+  </svg>
+);
+
+const MinusCircleIcon = () => (
+  <svg {...iconProps}>
+    <circle cx={12} cy={12} r={9} />
+    <path d="M8 12h8" />
+  </svg>
+);
+
+const MoreIcon = () => (
+  <svg {...iconProps}>
+    <circle cx={5} cy={12} r={1.2} fill="currentColor" />
+    <circle cx={12} cy={12} r={1.2} fill="currentColor" />
+    <circle cx={19} cy={12} r={1.2} fill="currentColor" />
+  </svg>
+);
+
 const GripIcon = () => (
   <svg width={22} height={22} viewBox="0 0 24 24" fill="currentColor" aria-hidden>
     {[6, 12, 18].map((y) =>
@@ -70,26 +95,47 @@ const GripIcon = () => (
 );
 
 interface Props {
+  /** The whole library, in its own order. */
   songs: Song[];
+  setlists: Setlist[];
+  /** The open setlist, or null for All songs. */
+  active: Setlist | null;
+  onActiveChange: (id: string | null) => void;
   loading: boolean;
   signedIn: boolean;
-  onSelect: (song: Song) => void;
+  /** `queue`: the list it was picked from, for next/previous in the player. */
+  onSelect: (song: Song, queue: Song[]) => void;
   onEdit: (song: Song) => void;
   onDelete: (id: string) => void;
   onReorder: (songs: Song[]) => void;
+  onSetlistChange: (setlist: Setlist) => void;
+  onSetlistCreate: (name: string, songIds: string[]) => Setlist;
+  onSetlistDelete: (id: string) => void;
   onNew: () => void;
   onLogout: () => void;
   onHelp: () => void;
 }
 
+type OpenSheet =
+  | { kind: 'new'; songId?: string }
+  | { kind: 'rename' }
+  | { kind: 'add-songs' }
+  | { kind: 'menu' }
+  | { kind: 'song-setlists'; song: Song };
+
 interface RowProps {
   song: Song;
+  /** Its place in the open setlist; undefined in All songs. */
+  place?: number;
   onSelect: (song: Song) => void;
   onEdit: (song: Song) => void;
   onDelete: (id: string) => void;
+  onAddTo: (song: Song) => void;
+  onRemove: (song: Song) => void;
 }
 
-function SongRow({ song, onSelect, onEdit, onDelete }: RowProps) {
+function SongRow({ song, place, onSelect, onEdit, onDelete, onAddTo, onRemove }: RowProps) {
+  const inSetlist = place !== undefined;
   const {
     attributes,
     listeners,
@@ -130,14 +176,16 @@ function SongRow({ song, onSelect, onEdit, onDelete }: RowProps) {
         onClick={() => onSelect(song)}
         className="flex-1 text-left min-w-0"
       >
-        <div className="font-semibold truncate">{song.name}</div>
-        <div className="text-sm text-slate-500 mt-0.5">
-          {songTempoLabel(song)} · {songMeterLabel(song)} · {song.sections.length}{' '}
-          sections · {song.sections.reduce((a, s) => a + s.bars, 0)} bars
+        <div className="font-semibold truncate">
+          {inSetlist && <span className="text-slate-500 tabular-nums mr-2">{place}.</span>}
+          {song.name}
+        </div>
+        <div className="text-sm text-slate-500 mt-0.5 truncate">
+          {songTempoLabel(song)} · {songMeterLabel(song)} · {formatDuration(songSeconds(song))}
         </div>
       </button>
 
-      <div className="flex gap-2 ml-3 flex-shrink-0">
+      <div className="flex gap-0.5 ml-2 flex-shrink-0">
         <button
           onClick={() => onEdit(song)}
           className="text-slate-500 hover:text-indigo-400 active:text-indigo-400 p-2"
@@ -146,16 +194,38 @@ function SongRow({ song, onSelect, onEdit, onDelete }: RowProps) {
         >
           <EditIcon />
         </button>
-        <button
-          onClick={() => {
-            if (confirm(`Delete "${song.name}"?`)) onDelete(song.id);
-          }}
-          className="text-slate-500 hover:text-red-400 active:text-red-400 p-2"
-          title="Delete"
-          aria-label="Delete"
-        >
-          <TrashIcon />
-        </button>
+        {inSetlist ? (
+          // Only takes it out of the setlist; the song stays in All songs.
+          <button
+            onClick={() => onRemove(song)}
+            className="text-slate-500 hover:text-amber-400 active:text-amber-400 p-2"
+            title="Remove from setlist"
+            aria-label={`Remove ${song.name} from this setlist`}
+          >
+            <MinusCircleIcon />
+          </button>
+        ) : (
+          <>
+            <button
+              onClick={() => onAddTo(song)}
+              className="text-slate-500 hover:text-indigo-400 active:text-indigo-400 p-2"
+              title="Add to setlist"
+              aria-label={`Add ${song.name} to a setlist`}
+            >
+              <ListPlusIcon />
+            </button>
+            <button
+              onClick={() => {
+                if (confirm(`Delete "${song.name}"?`)) onDelete(song.id);
+              }}
+              className="text-slate-500 hover:text-red-400 active:text-red-400 p-2"
+              title="Delete"
+              aria-label="Delete"
+            >
+              <TrashIcon />
+            </button>
+          </>
+        )}
       </div>
     </div>
   );
@@ -163,16 +233,25 @@ function SongRow({ song, onSelect, onEdit, onDelete }: RowProps) {
 
 export default function SongList({
   songs,
+  setlists,
+  active,
+  onActiveChange,
   loading,
   signedIn,
   onSelect,
   onEdit,
   onDelete,
   onReorder,
+  onSetlistChange,
+  onSetlistCreate,
+  onSetlistDelete,
   onNew,
   onLogout,
   onHelp,
 }: Props) {
+  const [sheet, setSheet] = useState<OpenSheet | null>(null);
+  const shown = active ? songsOf(active, songs) : songs;
+
   const sensors = useSensors(
     // A few px of movement before a drag starts, so taps on the handle
     // don't register as drags.
@@ -182,12 +261,14 @@ export default function SongList({
     })
   );
 
-  const handleDragEnd = ({ active, over }: DragEndEvent) => {
-    if (!over || active.id === over.id) return;
-    const from = songs.findIndex((s) => s.id === active.id);
-    const to = songs.findIndex((s) => s.id === over.id);
+  const handleDragEnd = ({ active: dragged, over }: DragEndEvent) => {
+    if (!over || dragged.id === over.id) return;
+    const from = shown.findIndex((s) => s.id === dragged.id);
+    const to = shown.findIndex((s) => s.id === over.id);
     if (from < 0 || to < 0) return;
-    onReorder(arrayMove(songs, from, to));
+    const moved = arrayMove(shown, from, to);
+    if (active) onSetlistChange({ ...active, songIds: moved.map((s) => s.id) });
+    else onReorder(moved);
   };
 
   return (
@@ -218,11 +299,32 @@ export default function SongList({
         </div>
       </div>
 
+      <SetlistBar
+        setlists={setlists}
+        songs={songs}
+        active={active}
+        onChoose={onActiveChange}
+        onNew={() => setSheet({ kind: 'new' })}
+        onAddSongs={() => setSheet({ kind: 'add-songs' })}
+        onMenu={() => setSheet({ kind: 'menu' })}
+      />
+
       {/* Song list */}
       <div className="flex-1 overflow-y-auto overflow-x-hidden">
         {loading ? (
           <div className="flex items-center justify-center h-full text-slate-500">
             Loading songs...
+          </div>
+        ) : active && shown.length === 0 ? (
+          <div className="flex flex-col items-center justify-center h-full text-slate-500 px-8 text-center">
+            <p className="text-slate-300 font-semibold mb-1">“{active.name}” is empty</p>
+            <p className="text-sm mb-5">Add songs from your library, in the order you play them.</p>
+            <button
+              onClick={() => setSheet({ kind: 'add-songs' })}
+              className="px-5 py-2.5 rounded-xl bg-indigo-600 active:bg-indigo-800 text-white font-semibold"
+            >
+              + Add songs
+            </button>
           </div>
         ) : songs.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-slate-500 px-8">
@@ -242,17 +344,22 @@ export default function SongList({
             onDragEnd={handleDragEnd}
           >
             <SortableContext
-              items={songs.map((s) => s.id)}
+              items={shown.map((s) => s.id)}
               strategy={verticalListSortingStrategy}
             >
               <div>
-                {songs.map((song) => (
+                {shown.map((song, i) => (
                   <SongRow
                     key={song.id}
                     song={song}
-                    onSelect={onSelect}
+                    place={active ? i + 1 : undefined}
+                    onSelect={(s) => onSelect(s, shown)}
                     onEdit={onEdit}
                     onDelete={onDelete}
+                    onAddTo={(s) =>
+                      setSheet(setlists.length ? { kind: 'song-setlists', song: s } : { kind: 'new', songId: s.id })
+                    }
+                    onRemove={(s) => active && onSetlistChange(withoutSong(active, s.id))}
                   />
                 ))}
               </div>
@@ -271,6 +378,135 @@ export default function SongList({
           + New song
         </button>
       </div>
+
+      {sheet?.kind === 'new' && (
+        <NameSheet
+          title="New setlist"
+          action="Create setlist"
+          onClose={() => setSheet(null)}
+          onSave={(name) => {
+            const created = onSetlistCreate(name, sheet.songId ? [sheet.songId] : []);
+            setSheet(null);
+            // From a song's "Add to": stay in the library. Otherwise open it.
+            if (!sheet.songId) onActiveChange(created.id);
+          }}
+        />
+      )}
+      {sheet?.kind === 'rename' && active && (
+        <NameSheet
+          title="Rename setlist"
+          action="Save"
+          initial={active.name}
+          onClose={() => setSheet(null)}
+          onSave={(name) => {
+            onSetlistChange({ ...active, name });
+            setSheet(null);
+          }}
+        />
+      )}
+      {sheet?.kind === 'add-songs' && active && (
+        <AddSongsSheet
+          setlist={active}
+          songs={songs}
+          onChange={onSetlistChange}
+          onClose={() => setSheet(null)}
+        />
+      )}
+      {sheet?.kind === 'menu' && active && (
+        <SetlistMenuSheet
+          setlist={active}
+          songs={songs}
+          onRename={() => setSheet({ kind: 'rename' })}
+          onDelete={() => {
+            setSheet(null);
+            onSetlistDelete(active.id);
+          }}
+          onClose={() => setSheet(null)}
+        />
+      )}
+      {sheet?.kind === 'song-setlists' && (
+        <SongSetlistsSheet
+          song={sheet.song}
+          setlists={setlists}
+          onChange={onSetlistChange}
+          onNew={() => setSheet({ kind: 'new', songId: sheet.song.id })}
+          onClose={() => setSheet(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+/** All songs, each setlist, and a way to make a new one. */
+function SetlistBar(props: {
+  setlists: Setlist[];
+  songs: Song[];
+  active: Setlist | null;
+  onChoose: (id: string | null) => void;
+  onNew: () => void;
+  onAddSongs: () => void;
+  onMenu: () => void;
+}) {
+  const { setlists, songs, active } = props;
+  const chip = (on: boolean) =>
+    `flex-shrink-0 flex items-center gap-1.5 px-3.5 py-2 rounded-full text-sm font-semibold border transition-colors ${
+      on
+        ? 'bg-indigo-600 border-indigo-500 text-white'
+        : 'bg-slate-800/70 border-slate-700 text-slate-300 active:bg-slate-700'
+    }`;
+  return (
+    <div className="border-b border-slate-800">
+      <div className="no-scrollbar flex gap-2 overflow-x-auto px-4 py-3" role="tablist" aria-label="Song lists">
+        <button role="tab" aria-selected={!active} onClick={() => props.onChoose(null)} className={chip(!active)}>
+          All songs
+          <span className={`text-xs tabular-nums ${!active ? 'text-indigo-200' : 'text-slate-500'}`}>
+            {songs.length}
+          </span>
+        </button>
+        {setlists.map((setlist) => {
+          const on = active?.id === setlist.id;
+          return (
+            <button
+              key={setlist.id}
+              role="tab"
+              aria-selected={on}
+              onClick={() => props.onChoose(setlist.id)}
+              className={chip(on)}
+            >
+              <span className="max-w-[10rem] truncate">{setlist.name}</span>
+              <span className={`text-xs tabular-nums ${on ? 'text-indigo-200' : 'text-slate-500'}`}>
+                {songsOf(setlist, songs).length}
+              </span>
+            </button>
+          );
+        })}
+        <button
+          onClick={props.onNew}
+          className="flex-shrink-0 px-3.5 py-2 rounded-full text-sm font-semibold border border-dashed border-slate-600 text-indigo-300 active:bg-slate-800"
+        >
+          + New setlist
+        </button>
+      </div>
+      {active && (
+        <div className="flex items-center gap-2 px-4 pb-3 -mt-1">
+          <span className="text-sm text-slate-400 flex-1 min-w-0 truncate">
+            {setlistSummary(songsOf(active, songs))}
+          </span>
+          <button
+            onClick={props.onAddSongs}
+            className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-sm font-semibold text-slate-200 active:bg-slate-700"
+          >
+            + Add songs
+          </button>
+          <button
+            onClick={props.onMenu}
+            className="p-1.5 rounded-lg text-slate-400 active:text-white active:bg-slate-800"
+            aria-label={`Options for ${active.name}`}
+          >
+            <MoreIcon />
+          </button>
+        </div>
+      )}
     </div>
   );
 }
