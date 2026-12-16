@@ -30,6 +30,7 @@ import Auth from './components/Auth';
 import SongList from './components/SongList';
 import SongEditor from './components/SongEditor';
 import Player from './components/Player';
+import { maybeAskForReview } from './appFeedback';
 import Tour from './components/Tour';
 import Welcome from './components/Welcome';
 
@@ -208,6 +209,9 @@ export default function App() {
   const handleBack = () => {
     setView('list');
     setPlaying(null);
+    // The calm moment to ask for a rating: off stage, back at the list. A
+    // beat later, so the list is on screen first.
+    setTimeout(maybeAskForReview, 700);
   };
 
   const handleLogout = async () => {

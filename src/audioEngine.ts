@@ -85,6 +85,8 @@ export interface StartOptions {
   from?: number;
   /** Play one bar of count-in first (used when starting mid-song). */
   countIn?: boolean;
+  /** Keep time without a sound (Visual mode on stage). See setMuted(). */
+  muted?: boolean;
 }
 
 export type BeatCallback = (info: BeatInfo) => void;
@@ -113,6 +115,9 @@ export class AudioEngine {
   private onBeat: BeatCallback | null = null;
   private onFinish: FinishCallback | null = null;
   private onInterrupted: InterruptedCallback | null = null;
+  /** Every click and cue of this run goes through here, so it can be muted live. */
+  private out: GainNode | null = null;
+  private muted = false;
 
   /** Clicks this run that were handed to the audio clock after their time. */
   private lateCount = 0;
@@ -129,6 +134,15 @@ export class AudioEngine {
 
   get isPlaying() {
     return this._isPlaying;
+  }
+
+  /**
+   * Silent or not, straight away. Muting keeps the audio clock running, so
+   * the beat (and Visual mode) stays exactly in time.
+   */
+  setMuted(muted: boolean) {
+    this.muted = muted;
+    if (this.out) this.out.gain.value = muted ? 0 : 1;
   }
 
   setCallbacks(
@@ -189,6 +203,10 @@ export class AudioEngine {
     this.lastClock = -1;
     this.frozenTicks = 0;
     this.ctx.addEventListener('statechange', this.handleStateChange);
+    if (options.muted !== undefined) this.muted = options.muted;
+    this.out = this.ctx.createGain();
+    this.out.gain.value = this.muted ? 0 : 1;
+    this.out.connect(this.ctx.destination);
     this.plan = plan;
     this.stepIdx = 0;
     this.barInSection = 0;
@@ -210,6 +228,8 @@ export class AudioEngine {
       window.clearInterval(this.timerID);
       this.timerID = null;
     }
+    // Clicks already scheduled play out through it, then it is dropped.
+    this.out = null;
     allowSleep();
   }
 
@@ -363,13 +383,13 @@ export class AudioEngine {
   }
 
   private playBuffer(buffer: AudioBuffer | null, time: number, volume: number) {
-    if (!buffer || !this.ctx) return;
+    if (!buffer || !this.ctx || !this.out) return;
     const source = this.ctx.createBufferSource();
     const gain = this.ctx.createGain();
     source.buffer = buffer;
     gain.gain.value = volume;
     source.connect(gain);
-    gain.connect(this.ctx.destination);
+    gain.connect(this.out);
     source.start(time);
   }
 

@@ -50,12 +50,20 @@ npm run test:watch  # re-run on save
 - `src/onboarding.test.ts`, `src/tour.test.ts`, `src/welcomeArt.test.ts`: who sees the welcome pages and tour, every tour step still points at something on screen, and the welcome drawings.
 - `src/playback.test.ts`: each section's own tempo and time signature (keeping the pulse across meters), starting mid-song, the count-in, song length.
 - `src/setlists.test.ts` and the setlist part of `src/store.test.ts`: setlists, their order, syncing them (also before the migration), and deleting songs or setlists.
+- `src/visualMode.test.ts`, `src/stageSignals.test.ts` and the silent part of `src/audioEngine.test.ts`: Visual mode's countdown, section colours, which beats vibrate or flash, its settings, and a silent click that keeps exact time.
 - `src/songForm.test.ts`: what stops a song from being saved and the message shown, and when Cancel asks first.
+- `src/appFeedback.test.ts`: when the store rating is asked for (and not asked again), and sharing the app with or without a link.
 - `src/report.test.ts`, `src/sentry.test.ts`, `src/cueAudio.test.ts`: error reporting, what data leaves the phone, cue loading on iOS.
 
 ## Welcome pages and tour
 
 New users see two welcome pages (`Welcome.tsx`) and then a six-step tour (`Tour.tsx`), each once per device. People already using the app see neither; the **?** button starts the tour again. Steps are in `src/tour.ts` and point at elements with a matching `data-tour` attribute, so keep those when changing the screens.
+
+## Ratings and sharing
+
+After 3 plays (a song played to the end, or for 30 seconds), the app asks for a store rating with the stores' own prompt, the next time someone goes back to the song list: never during a song or between songs in the player. It asks again only after 4 months and 10 more plays, and the store decides whether the prompt really shows. In debug builds iOS always shows it; Android shows it only for an app installed from Google Play.
+
+**Share Segno Cue** (under the song list) opens the phone's share sheet. **When the app is published, put its links in `src/appLinks.ts`**: until then it shares the text without a link.
 
 ## Error reporting (Sentry)
 

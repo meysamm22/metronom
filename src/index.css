@@ -163,8 +163,35 @@ input, select, textarea {
   to { outline-offset: 10px; outline-color: rgb(251 191 36 / 0); }
 }
 
+/*
+ * Visual mode. The screen pulse starts at --pulse and fades out; at rest it
+ * is invisible, so with reduced motion there is simply no pulse. Kept soft
+ * (never black to white) because it repeats several times a second.
+ */
+.visual-pulse {
+  opacity: 0;
+  animation: visual-pulse var(--pulse-ms, 200ms) ease-out;
+}
+@keyframes visual-pulse {
+  from { opacity: var(--pulse, 0.25); }
+  to { opacity: 0; }
+}
+/* The last bar's countdown numbers. */
+.visual-count {
+  animation: visual-count 0.18s ease-out;
+}
+@keyframes visual-count {
+  from { transform: scale(1.18); }
+  to { transform: scale(1); }
+}
+/* Fades in the colours of a new section. */
+.visual-bg {
+  transition: background-color 0.35s ease-out, background-image 0.35s ease-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .sound-bar, .beat-word, .tour-tap, .section-added, .sheet-up, .sheet-fade { animation: none; }
+  .sound-bar, .beat-word, .tour-tap, .section-added, .sheet-up, .sheet-fade, .visual-pulse, .visual-count { animation: none; }
+  .visual-bg { transition: none; }
   .ring-bar, .tour-spotlight, .tour-card { transition: none; }
 }
 

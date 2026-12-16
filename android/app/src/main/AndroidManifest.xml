@@ -39,4 +39,8 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Visual mode: feel the beat. Granted at install, no prompt. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Visual mode's flash uses the torch only, which needs no camera permission. -->
+    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
 </manifest>

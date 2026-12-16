@@ -12,6 +12,10 @@ import {
   timingLabel,
 } from '../playback';
 import { countInPreferred, setCountInPreferred } from '../preferences';
+import { loadVisualSettings, saveVisualSettings, type VisualSettings } from '../visualMode';
+import { recordPlay } from '../appFeedback';
+import { releaseSignals, signalBeat, signalCapabilities, type Capabilities } from '../stageSignals';
+import VisualMode, { VisualModeIcon, VisualSettingsSheet } from './VisualMode';
 
 interface Notice {
   kind: 'error' | 'warning';
@@ -44,35 +48,59 @@ export default function Player({ queue, startIndex, listName, onBack }: Props) {
   const [countIn, setCountIn] = useState(countInPreferred);
   /** Bumped by every Play/Stop tap, so a slow failed start can't stop a newer one. */
   const attemptRef = useRef(0);
+  /** When the playing run started (ms), to count it as a play when it ends. */
+  const runStartRef = useRef<number | null>(null);
+  /** Ends the run: a song played to the end or long enough counts toward the rating prompt. */
+  const endRun = useCallback((finished: boolean) => {
+    const start = runStartRef.current;
+    runStartRef.current = null;
+    if (start !== null) recordPlay((performance.now() - start) / 1000, finished);
+  }, []);
   const beatKeyRef = useRef(0);
   const [beatKey, setBeatKey] = useState(0);
+  /** Visual mode, and how the beat is shown and felt (in both views). */
+  const [visual, setVisual] = useState<VisualSettings>(loadVisualSettings);
+  const visualRef = useRef(visual);
+  const [capabilities, setCapabilities] = useState<Capabilities>({ vibrate: false, flash: false });
+  const [signalsOpen, setSignalsOpen] = useState(false);
 
   useEffect(() => {
     const engine = new AudioEngine();
     engineRef.current = engine;
-    return () => engine.stop();
+    void signalCapabilities().then(setCapabilities);
+    return () => {
+      engine.stop();
+      releaseSignals();
+    };
   }, []);
 
   const handleBeat = useCallback((info: BeatInfo) => {
+    // Straight away, not after React has drawn: it's already the heard time.
+    const { vibrate, flash } = visualRef.current;
+    signalBeat(info, vibrate, flash);
     setBeat(info);
     beatKeyRef.current++;
     setBeatKey(beatKeyRef.current);
   }, []);
 
   const handleFinish = useCallback(() => {
+    releaseSignals();
+    endRun(true);
     setPlaying(false);
     setFinished(true);
     setBeat(null);
-  }, []);
+  }, [endRun]);
 
   const handleInterrupted = useCallback(() => {
+    releaseSignals();
+    endRun(false);
     setPlaying(false);
     setBeat(null);
     setNotice({
       kind: 'error',
       text: 'The audio was interrupted (for example by a phone call), so the click stopped. Tap Play to start the song again.',
     });
-  }, []);
+  }, [endRun]);
 
   useEffect(() => {
     engineRef.current?.setCallbacks(handleBeat, handleFinish, handleInterrupted);
@@ -80,21 +108,39 @@ export default function Player({ queue, startIndex, listName, onBack }: Props) {
 
   const stop = () => {
     attemptRef.current++;
+    endRun(false);
     engineRef.current?.stop();
+    releaseSignals();
     setPlaying(false);
     setBeat(null);
+  };
+
+  const changeVisual = (next: VisualSettings) => {
+    visualRef.current = next;
+    setVisual(next);
+    saveVisualSettings(next);
+    engineRef.current?.setMuted(!next.sound);
+    // Don't leave the flash on, or a buzz going, when turned off mid-beat.
+    if (next.flash === 'off' || next.vibrate === 'off') releaseSignals();
   };
 
   const play = async (from: number, target: Song = song) => {
     const engine = engineRef.current;
     if (!engine) return;
     const attempt = ++attemptRef.current;
+    // Jumping to another section ends one run and starts the next.
+    endRun(false);
     setFinished(false);
     setNotice(null);
     setBeat(null);
     setPlaying(true);
     try {
-      const missing = await engine.start(target, { from, countIn: from > 0 && countIn });
+      const missing = await engine.start(target, {
+        from,
+        countIn: from > 0 && countIn,
+        muted: !visualRef.current.sound,
+      });
+      if (attempt === attemptRef.current) runStartRef.current = performance.now();
       if (missing.length && attempt === attemptRef.current) {
         setNotice({
           kind: 'warning',
@@ -112,6 +158,7 @@ export default function Player({ queue, startIndex, listName, onBack }: Props) {
       if (attempt !== attemptRef.current) return;
       // Without this the button would say "Stop" while nothing plays.
       engine.stop();
+      releaseSignals();
       setPlaying(false);
       setBeat(null);
       setNotice({
@@ -173,8 +220,17 @@ export default function Player({ queue, startIndex, listName, onBack }: Props) {
             {formatDuration(songSeconds(song))}
           </p>
         </div>
+        <button
+          onClick={() => changeVisual({ ...visual, open: true })}
+          className="ml-2 h-10 min-w-10 px-2.5 flex-shrink-0 rounded-full flex items-center justify-center gap-1.5 text-sm font-semibold text-indigo-200 bg-indigo-500/15 border border-indigo-400/40 active:bg-indigo-500/30"
+          aria-label="Visual mode: the song full screen, for playing without a click"
+        >
+          <VisualModeIcon />
+          {/* With the song arrows too, the title needs the room. */}
+          {queue.length < 2 && <span className="short:hidden">Visual</span>}
+        </button>
         {queue.length > 1 && (
-          <div className="flex items-center ml-2 -mr-1 flex-shrink-0">
+          <div className="flex items-center ml-1 -mr-1 flex-shrink-0">
             <button
               onClick={() => goTo(index - 1)}
               disabled={index === 0}
@@ -208,6 +264,8 @@ export default function Player({ queue, startIndex, listName, onBack }: Props) {
         countIn={countIn}
         onCountIn={toggleCountIn}
         onFromTop={() => setStartFrom(0)}
+        silent={!visual.sound}
+        onSignals={() => setSignalsOpen(true)}
       />
 
       <SectionList
@@ -265,6 +323,38 @@ export default function Player({ queue, startIndex, listName, onBack }: Props) {
           </button>
         )}
       </div>
+
+      {visual.open && (
+        <VisualMode
+          key={`visual-${song.id}`}
+          song={song}
+          nextSong={nextSong}
+          listName={listName}
+          position={queue.length > 1 ? `${listName} · ${index + 1} of ${queue.length}` : null}
+          canPrev={index > 0}
+          beat={beat}
+          beatKey={beatKey}
+          playing={playing}
+          finished={finished}
+          startFrom={startFrom}
+          settings={visual}
+          capabilities={capabilities}
+          onSettings={changeVisual}
+          onPlay={() => void play(startFrom)}
+          onStop={stop}
+          onPrevSong={() => goTo(index - 1)}
+          onNextSong={(autoplay) => goTo(index + 1, autoplay)}
+          onExit={() => changeVisual({ ...visual, open: false })}
+        />
+      )}
+      {signalsOpen && (
+        <VisualSettingsSheet
+          settings={visual}
+          capabilities={capabilities}
+          onChange={changeVisual}
+          onClose={() => setSignalsOpen(false)}
+        />
+      )}
     </div>
   );
 }
@@ -281,6 +371,9 @@ interface StageProps {
   countIn: boolean;
   onCountIn: (on: boolean) => void;
   onFromTop: () => void;
+  /** The click is muted (set in Visual mode): shown, as it's easy to forget. */
+  silent: boolean;
+  onSignals: () => void;
 }
 
 /** The part to watch while playing: big, and the same layout in every state. */
@@ -315,8 +408,18 @@ function Stage(props: StageProps) {
         <span className={`text-xs font-bold tracking-[0.18em] uppercase ${labelColor}`}>
           {label}
         </span>
-        <span className="text-sm font-semibold tabular-nums text-slate-300">
-          {timingLabel(bpm, ts)}
+        <span className="flex items-center gap-2">
+          {props.silent && (
+            <button
+              onClick={props.onSignals}
+              className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 text-xs font-bold uppercase tracking-wider"
+            >
+              Silent
+            </button>
+          )}
+          <span className="text-sm font-semibold tabular-nums text-slate-300">
+            {timingLabel(bpm, ts)}
+          </span>
         </span>
       </div>
 

@@ -24,6 +24,7 @@ import type { Setlist, Song } from '../types';
 import { formatDuration, songMeterLabel, songSeconds, songTempoLabel } from '../playback';
 import { setlistSummary, songsOf, withoutSong } from '../setlists';
 import { SegnoMark, Wordmark, TAGLINE } from './Brand';
+import { shareApp } from '../appFeedback';
 import { AddSongsSheet, NameSheet, SetlistMenuSheet, SongSetlistsSheet } from './SetlistSheets';
 
 // Inline SVG so icons render at exactly the same size on iOS and Android
@@ -84,6 +85,26 @@ const MoreIcon = () => (
     <circle cx={12} cy={12} r={1.2} fill="currentColor" />
     <circle cx={19} cy={12} r={1.2} fill="currentColor" />
   </svg>
+);
+
+const ShareIcon = () => (
+  <svg {...iconProps} width={18} height={18}>
+    <path d="M12 3v12M7.5 7.5L12 3l4.5 4.5" />
+    <path d="M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" />
+  </svg>
+);
+
+/** Under the songs, where it's seen but never in the way. */
+const ShareLink = () => (
+  <div className="flex justify-center pt-5 pb-6">
+    <button
+      onClick={() => void shareApp()}
+      className="flex items-center gap-2 px-4 py-2.5 rounded-full text-sm text-slate-500 active:text-indigo-300 active:bg-slate-800"
+    >
+      <ShareIcon />
+      Share Segno Cue
+    </button>
+  </div>
 );
 
 const GripIcon = () => (
@@ -364,6 +385,7 @@ export default function SongList({
                 ))}
               </div>
             </SortableContext>
+            <ShareLink />
           </DndContext>
         )}
       </div>

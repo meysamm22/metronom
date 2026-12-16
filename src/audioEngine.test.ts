@@ -89,8 +89,12 @@ class FakeAudioContext {
   resume() {
     return env.resume ?? Promise.resolve();
   }
+  /** Every gain node made, in order: the first of a run is the engine's output. */
+  gains: { gain: { value: number } }[] = [];
   createGain() {
-    return { gain: { value: 1 }, connect() {} };
+    const node = { gain: { value: 1 }, connect() {} };
+    this.gains.push(node);
+    return node;
   }
   createBufferSource() {
     const src = {
@@ -625,5 +629,43 @@ describe('starting mid-song and changing tempo or meter', () => {
     vi.advanceTimersByTime(5000);
     expect(beats[0]).toMatchObject({ sectionName: 'Odd', bar: 1, beat: 1, countIn: false, bpm: 240 });
     expect(beats).toHaveLength(7);
+  });
+});
+
+describe('silent (Visual mode)', () => {
+  const song = makeSong('4/4', 120, [{ name: 'A', bars: 2 }]);
+
+  it('keeps every click in time, through an output turned down to nothing', async () => {
+    const AudioEngine = await loadEngine('ios');
+    const engine = new AudioEngine();
+    const beats: BeatInfo[] = [];
+    engine.setCallbacks((b) => beats.push(b), () => {});
+    await engine.start(song, { muted: true });
+    const out = ctx.gains[0];
+    expect(out.gain.value).toBe(0);
+    await vi.advanceTimersByTimeAsync(songSeconds(song) * 1000 + 500);
+    // Still scheduled on the audio clock, so the beats on screen stay exact.
+    expect(clicks()).toHaveLength(8);
+    clicks().forEach((c, i) => expect(c.time - clicks()[0].time).toBeCloseTo(i * 0.5, 9));
+    expect(beats).toHaveLength(8);
+  });
+
+  it('can be switched mid-song, and stays as set for the next start', async () => {
+    const AudioEngine = await loadEngine('ios');
+    const engine = new AudioEngine();
+    engine.setCallbacks(() => {}, () => {});
+    await engine.start(song);
+    const first = ctx.gains[0];
+    expect(first.gain.value).toBe(1);
+    engine.setMuted(true);
+    expect(first.gain.value).toBe(0);
+
+    engine.stop();
+    const made = ctx.gains.length;
+    await engine.start(song);
+    expect(ctx.gains[made].gain.value).toBe(0);
+    engine.setMuted(false);
+    expect(ctx.gains[made].gain.value).toBe(1);
+    engine.stop();
   });
 });
