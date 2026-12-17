@@ -90,11 +90,11 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it('asks before logging out only when changes would be lost', async () => {
-  const { logOutWarning } = await import('./session');
-  expect(logOutWarning(0)).toBeNull();
-  expect(logOutWarning(1)).toMatch(/^1 change hasn't synced/);
-  expect(logOutWarning(3)).toMatch(/^3 changes haven't synced/);
+it('always asks before logging out, and says when changes would be lost', async () => {
+  const { logOutQuestion } = await import('./session');
+  expect(logOutQuestion(0)).toMatch(/^Log out\? Your songs and setlists stay in your account/);
+  expect(logOutQuestion(1)).toMatch(/^1 change hasn't synced/);
+  expect(logOutQuestion(3)).toMatch(/^3 changes haven't synced/);
 });
 
 it('keeps the login where Supabase does by default, so nobody is logged out', async () => {

@@ -22,6 +22,16 @@ interface Notice {
   text: string;
 }
 
+const INTERRUPTED_NOTICE: Notice = {
+  kind: 'error',
+  text: 'The audio was interrupted (for example by a phone call), so the click stopped. Tap Play to start the song again.',
+};
+
+const LOCKED_NOTICE: Notice = {
+  kind: 'warning',
+  text: 'The song stopped because the phone was locked or you left the app. Tap Play to start again.',
+};
+
 interface Props {
   /** The list the song was picked from, to go to the next or previous one. */
   queue: Song[];
@@ -96,24 +106,38 @@ export default function Player({ queue, startIndex, listName, onBack }: Props) {
     endRun(false);
     setPlaying(false);
     setBeat(null);
-    setNotice({
-      kind: 'error',
-      text: 'The audio was interrupted (for example by a phone call), so the click stopped. Tap Play to start the song again.',
-    });
+    // Locking the phone can take the audio away before the page hears it is
+    // hidden; then it isn't a phone call.
+    setNotice(document.hidden ? LOCKED_NOTICE : INTERRUPTED_NOTICE);
   }, [endRun]);
 
   useEffect(() => {
     engineRef.current?.setCallbacks(handleBeat, handleFinish, handleInterrupted);
   }, [handleBeat, handleFinish, handleInterrupted]);
 
-  const stop = () => {
+  const stop = useCallback(() => {
     attemptRef.current++;
     endRun(false);
     engineRef.current?.stop();
     releaseSignals();
     setPlaying(false);
     setBeat(null);
-  };
+  }, [endRun]);
+
+  // Locking the phone stops the song: with the screen off nobody sees the
+  // cues, and a click that went on in the dark would surprise the band. The
+  // systems only say the app is no longer on screen, so leaving the app
+  // stops it too.
+  useEffect(() => {
+    if (!playing) return;
+    const onVisibility = () => {
+      if (!document.hidden) return;
+      stop();
+      setNotice(LOCKED_NOTICE);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [playing, stop]);
 
   const changeVisual = (next: VisualSettings) => {
     visualRef.current = next;

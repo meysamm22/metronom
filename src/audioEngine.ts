@@ -8,8 +8,7 @@ import { reportError, reportWarning, toError } from './report';
 
 /**
  * Safari 17+ / iOS WKWebView expose navigator.audioSession. Setting it to
- * 'playback' makes Web Audio ignore the ring/silent switch and keeps the
- * session alive with the screen locked.
+ * 'playback' makes Web Audio ignore the ring/silent switch.
  */
 function requestPlaybackAudioSession(): void {
   const nav = navigator as Navigator & { audioSession?: { type: string } };
@@ -173,8 +172,8 @@ export class AudioEngine {
     const plan = playPlan(song, options.from, options.countIn);
 
     requestPlaybackAudioSession();
-    // Never let the screen sleep mid-song: on iOS a locked screen suspends JS
-    // timers, which would silently stop the look-ahead scheduler.
+    // Never let the screen sleep mid-song: musicians watch the cues, and a
+    // locked screen stops the song (Player.tsx).
     KeepAwake.keepAwake().catch((e) => {
       if (Capacitor.isNativePlatform()) reportError(e, 'audio.keep-awake');
     });

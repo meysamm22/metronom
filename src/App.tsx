@@ -16,7 +16,7 @@ import {
 } from './store';
 import { demoSongs } from './demoSongs';
 import { reportAuthError, reportWarning } from './report';
-import { logOut, logOutWarning } from './session';
+import { logOut, logOutQuestion } from './session';
 import { newSetlist, withSong } from './setlists';
 import { openListPreferred, setOpenListPreferred } from './preferences';
 import {
@@ -216,8 +216,7 @@ export default function App() {
 
   const handleLogout = async () => {
     if (session) {
-      const warning = logOutWarning(unsyncedChanges());
-      if (warning && !confirm(warning)) return;
+      if (!confirm(logOutQuestion(unsyncedChanges()))) return;
       loggingOut.current = true;
       try {
         await logOut();
